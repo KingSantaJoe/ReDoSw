@@ -35,8 +35,8 @@ const COMMON_CAMPUS_SKUS: BottleSKU[] = [
   BOTTLE_SKUS['5449000297280'],
   BOTTLE_SKUS['5449000000996'],
   BOTTLE_SKUS['6151100040119'],
-  BOTTLE_SKUS['6154000002107'],
-];
+  BOTTLE_SKUS['6154000082000'],
+].filter((sku): sku is BottleSKU => Boolean(sku && sku.brand));
 
 function parseBinQrPayload(
   rawText: string,
@@ -577,7 +577,7 @@ function ScanFlowContent() {
                 Torn or missing label? Pick bottle size:
               </p>
               <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-zinc-950">
-                {COMMON_CAMPUS_SKUS.map((sku) => (
+                {COMMON_CAMPUS_SKUS.filter((sku) => Boolean(sku?.brand)).map((sku) => (
                   <button
                     key={sku.barcode}
                     type="button"

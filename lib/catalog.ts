@@ -25,8 +25,8 @@ export const BOTTLE_SKUS: Record<string, BottleSKU> = {
     points: 25,
     weightGrams: 28,
   },
-  '6154000002107': {
-    barcode: '6154000002107',
+  '6154000082000': {
+    barcode: '6154000082000',
     brand: 'Bigi Cola / Pepsi 60cl',
     volumeMl: 600,
     material: 'PET_PLASTIC',

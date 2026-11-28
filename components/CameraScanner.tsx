@@ -333,7 +333,6 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
         return;
       }
 
-      // Set inline playback properties explicitly before attaching srcObject (crucial on Android Chrome)
       video.muted = true;
       video.playsInline = true;
       video.setAttribute('playsinline', 'true');
@@ -402,7 +401,6 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
           );
           if (!drew) return [];
 
-          // 1. Try native hardware BarcodeDetector on the canvas if active
           if (activeNative && !rotateForVerticalBarcode) {
             try {
               const nativeRes = await activeNative.detect(canvas);
@@ -410,13 +408,11 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
                 return nativeRes;
               }
             } catch {
-              // Permanently disable broken native detector on this device and fall back to WASM
               activeNative = null;
               setEngine('WASM');
             }
           }
 
-          // 2. Always fall back to self-hosted ZXing-C++ WASM when native returns empty/throws
           return detectors.wasm.detect(canvas);
         };
 
@@ -451,7 +447,6 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
     [mode, stopCamera, useFront],
   );
 
-  // Auto-start when active and permission is already granted (unless user tapped Stop)
   useEffect(() => {
     if (
       !active ||
@@ -559,7 +554,6 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
       <canvas ref={canvasRef} className="hidden" />
 
       <div className="relative h-[240px] overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-        {/* Never use display:none on Android Chrome <video>; keep surface mounted with opacity toggle */}
         <video
           ref={videoRef}
           playsInline
@@ -636,7 +630,6 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
         )}
       </div>
 
-      {/* Diagnostics Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/90 bg-zinc-950 px-2.5 py-1.5 font-mono text-[10px] text-zinc-400">
         <span>
           https:{' '}
@@ -670,7 +663,6 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
         </div>
       )}
 
-      {/* Always-available Still-Photo Scan & Lens Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-900">
           {isScanningFile ? (
