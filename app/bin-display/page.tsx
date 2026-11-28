@@ -1,6 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
+import { useSearchParams } from 'next/navigation';
 import QRCode from 'qrcode';
 import {
   MapPin,
@@ -10,10 +17,16 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { ANTI_FRAUD_RULES, FUOYE_BINS } from '@/lib/catalog';
-import type { BinTokenPayload } from '@/lib/types';
+import type { BinTokenPayload, HotspotBin } from '@/lib/types';
 
-export default function BinDisplayPage() {
-  const [selectedBinId, setSelectedBinId] = useState<string>(FUOYE_BINS[0].id);
+function BinDisplayContent() {
+  const searchParams = useSearchParams();
+  const initialBinIdParam = searchParams.get('binId')?.trim() || '';
+
+  const [bins, setBins] = useState<HotspotBin[]>(FUOYE_BINS);
+  const [selectedBinId, setSelectedBinId] = useState<string>(
+    initialBinIdParam || FUOYE_BINS[0].id,
+  );
   const [tokenData, setTokenData] = useState<BinTokenPayload | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(
     ANTI_FRAUD_RULES.QR_WINDOW_SECONDS,
@@ -22,9 +35,36 @@ export default function BinDisplayPage() {
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Load dynamic bins from /api/bins on mount so newly pinned bins appear automatically
+  useEffect(() => {
+    let active = true;
+    fetch('/api/bins', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as { bins?: HotspotBin[] };
+      })
+      .then((data) => {
+        if (!active || !Array.isArray(data.bins) || data.bins.length === 0) {
+          return;
+        }
+        const loadedBins = data.bins;
+        setBins(loadedBins);
+        setSelectedBinId((current) =>
+          loadedBins.some((b) => b.id === current) ? current : loadedBins[0].id,
+        );
+      })
+      .catch(() => {
+        // Keep seeded FUOYE_BINS fallback if network fails
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const selectedBin = useMemo(
-    () => FUOYE_BINS.find((bin) => bin.id === selectedBinId) ?? FUOYE_BINS[0],
-    [selectedBinId],
+    () => bins.find((bin) => bin.id === selectedBinId) ?? bins[0],
+    [bins, selectedBinId],
   );
 
   const fetchLiveToken = useCallback(async (binId: string) => {
@@ -193,7 +233,7 @@ export default function BinDisplayPage() {
               onChange={(e) => setSelectedBinId(e.target.value)}
               className="rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-sm font-medium text-zinc-100 shadow-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/25"
             >
-              {FUOYE_BINS.map((bin) => (
+              {bins.map((bin) => (
                 <option key={bin.id} value={bin.id}>
                   {bin.id} — {bin.name}
                 </option>
@@ -282,7 +322,10 @@ export default function BinDisplayPage() {
             </div>
 
             <p className="pt-1 text-center text-xs text-zinc-400">
-              Scan this live QR in the <span className="font-semibold text-zinc-200">ReDoSw</span> app after scanning your bottle barcode and snapping a bin drop-off photo.
+              Scan this live QR in the{' '}
+              <span className="font-semibold text-zinc-200">ReDoSw</span> app
+              after scanning your bottle barcode and snapping a bin drop-off
+              photo.
             </p>
           </div>
         </div>
@@ -296,5 +339,19 @@ export default function BinDisplayPage() {
         </div>
       </footer>
     </div>
+  );
+}
+
+export default function BinDisplayPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-sm text-zinc-400">
+          Loading ReDoSw Smart Bin Kiosk...
+        </div>
+      }
+    >
+      <BinDisplayContent />
+    </Suspense>
   );
 }

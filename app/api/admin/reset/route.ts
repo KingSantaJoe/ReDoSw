@@ -4,6 +4,7 @@ import { resetDemoState } from '@/lib/store';
 export async function POST(request: NextRequest) {
   let userId: string | undefined;
   let fullReset = false;
+  let resetBins = false;
 
   try {
     const raw = await request.text();
@@ -11,12 +12,16 @@ export async function POST(request: NextRequest) {
       const parsed = JSON.parse(raw) as {
         userId?: unknown;
         fullReset?: unknown;
+        resetBins?: unknown;
       };
       if (typeof parsed.userId === 'string' && parsed.userId.trim()) {
         userId = parsed.userId.trim();
       }
       if (typeof parsed.fullReset === 'boolean') {
         fullReset = parsed.fullReset;
+      }
+      if (typeof parsed.resetBins === 'boolean') {
+        resetBins = parsed.resetBins;
       }
     }
   } catch {
@@ -26,7 +31,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const wallet = resetDemoState({ userId, fullReset });
+  const wallet = resetDemoState({ userId, fullReset, resetBins });
   return NextResponse.json(
     {
       success: true,

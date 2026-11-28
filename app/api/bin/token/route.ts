@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getBinById } from '@/lib/catalog';
+import { getStoredBinById } from '@/lib/store';
 import { generateBinToken } from '@/lib/totp';
 
 export async function GET(request: NextRequest) {
@@ -12,7 +12,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const bin = getBinById(binId);
+  const bin = getStoredBinById(binId);
   if (!bin) {
     return NextResponse.json(
       { error: `Unknown binId: ${binId}` },

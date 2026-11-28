@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ANTI_FRAUD_RULES, REWARD_CATALOG, getRewardById } from './catalog';
+import {
+  ANTI_FRAUD_RULES,
+  FUOYE_BINS,
+  REWARD_CATALOG,
+  getRewardById,
+} from './catalog';
 import type {
   BottleSKU,
   DropoffRecord,
@@ -23,6 +28,7 @@ export interface UserState {
 interface DatabaseSchema {
   users: Record<string, UserState>;
   usedQrKeys: string[];
+  bins: HotspotBin[];
 }
 
 const DATA_DIR = path.join(process.cwd(), 'data');
@@ -30,6 +36,11 @@ const DB_PATH = path.join(DATA_DIR, 'db.json');
 const DEFAULT_USER_ID = 'demo-student';
 const DEMO_STARTING_POINTS = 80;
 const WAT_OFFSET_MS = 60 * 60 * 1000;
+const SEED_BIN_IDS = new Set(FUOYE_BINS.map((bin) => bin.id));
+
+function cloneSeedBins(): HotspotBin[] {
+  return FUOYE_BINS.map((bin) => ({ ...bin }));
+}
 
 function createInitialUser(userId: string): UserState {
   return {
@@ -48,6 +59,7 @@ function createInitialDb(): DatabaseSchema {
       [DEFAULT_USER_ID]: createInitialUser(DEFAULT_USER_ID),
     },
     usedQrKeys: [],
+    bins: cloneSeedBins(),
   };
 }
 
@@ -75,12 +87,18 @@ function readDb(): DatabaseSchema {
   try {
     const raw = fs.readFileSync(DB_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
+    const hasBins = Array.isArray(parsed.bins) && parsed.bins.length > 0;
     const db: DatabaseSchema = {
       users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
       usedQrKeys: Array.isArray(parsed.usedQrKeys) ? parsed.usedQrKeys : [],
+      bins: hasBins ? (parsed.bins as HotspotBin[]) : cloneSeedBins(),
     };
+    let dirty = !hasBins;
     if (!db.users[DEFAULT_USER_ID]) {
       db.users[DEFAULT_USER_ID] = createInitialUser(DEFAULT_USER_ID);
+      dirty = true;
+    }
+    if (dirty) {
       writeDb(db);
     }
     return db;
@@ -281,9 +299,74 @@ export function redeemUserReward(params: {
   };
 }
 
+export function isSeedBin(binId: string): boolean {
+  return SEED_BIN_IDS.has(binId.trim());
+}
+
+export function getAllBins(): HotspotBin[] {
+  const db = readDb();
+  return db.bins;
+}
+
+export function getStoredBinById(binId: string): HotspotBin | undefined {
+  const normalized = binId.trim();
+  if (!normalized) {
+    return undefined;
+  }
+  const db = readDb();
+  return db.bins.find((bin) => bin.id === normalized);
+}
+
+export function addBin(input: {
+  name: string;
+  landmark: string;
+  lat: number;
+  lng: number;
+  radiusMeters?: number;
+}): HotspotBin {
+  const db = readDb();
+  const maxIndex = db.bins.reduce((highest, bin) => {
+    const match = /^BIN-FUOYE-(\d+)$/.exec(bin.id);
+    if (!match) return highest;
+    const num = Number.parseInt(match[1], 10);
+    return Number.isFinite(num) ? Math.max(highest, num) : highest;
+  }, 3);
+
+  const nextId = `BIN-FUOYE-${String(maxIndex + 1).padStart(2, '0')}`;
+  const newBin: HotspotBin = {
+    id: nextId,
+    name: input.name.trim(),
+    landmark: input.landmark.trim(),
+    lat: input.lat,
+    lng: input.lng,
+    radiusMeters: input.radiusMeters ?? 60,
+    status: 'ACTIVE',
+  };
+
+  db.bins.push(newBin);
+  writeDb(db);
+  return newBin;
+}
+
+export function deleteBin(binId: string): boolean {
+  const normalized = binId.trim();
+  if (!normalized || SEED_BIN_IDS.has(normalized)) {
+    return false;
+  }
+  const db = readDb();
+  const index = db.bins.findIndex((bin) => bin.id === normalized);
+  if (index === -1) {
+    return false;
+  }
+  db.bins.splice(index, 1);
+  writeDb(db);
+  return true;
+}
+
 export function resetDemoState(params?: {
   userId?: string;
   fullReset?: boolean;
+  resetBins?: boolean;
 }): WalletSummary {
   const targetUserId = (params?.userId || DEFAULT_USER_ID).trim() || DEFAULT_USER_ID;
   const db = readDb();
@@ -294,6 +377,10 @@ export function resetDemoState(params?: {
 
   if (params?.fullReset) {
     db.users[targetUserId] = createInitialUser(targetUserId);
+  }
+
+  if (params?.resetBins) {
+    db.bins = cloneSeedBins();
   }
 
   writeDb(db);

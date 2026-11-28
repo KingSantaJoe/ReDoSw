@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   ANTI_FRAUD_RULES,
-  getBinById,
   getSkuByBarcode,
 } from '@/lib/catalog';
 import { verifyDropoffImage } from '@/lib/gemma';
 import {
+  getStoredBinById,
   getUserSnapshot,
   isQrReplayed,
   recordDropoff,
@@ -76,7 +76,7 @@ export async function POST(request: NextRequest) {
   // Step 2: Validate binId exists and verifyBinToken(binId, qrToken)
   const binId = typeof payload.binId === 'string' ? payload.binId.trim() : '';
   const qrToken = typeof payload.qrToken === 'string' ? payload.qrToken.trim() : '';
-  const bin = binId ? getBinById(binId) : undefined;
+  const bin = binId ? getStoredBinById(binId) : undefined;
   const tokenCheck = bin ? verifyBinToken(bin.id, qrToken) : { valid: false };
   if (!bin || !tokenCheck.valid) {
     return buildFailureResponse(
