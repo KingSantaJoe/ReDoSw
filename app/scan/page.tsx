@@ -5,19 +5,14 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   AlertTriangle,
-  Barcode,
   Camera,
-  CheckCircle2,
+  Check,
   ChevronDown,
   Clock,
   Loader2,
   Navigation,
-  QrCode,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
-  Sparkles,
-  Wallet,
 } from 'lucide-react';
 import { CameraScanner } from '@/components/CameraScanner';
 import { VisionAuditChecklist } from '@/components/VisionAuditChecklist';
@@ -36,13 +31,86 @@ import type {
 
 type ScanStep = 1 | 2 | 3 | 4;
 
-// Featured campus SKUs with Coca-Cola Original 50cl (5449000297280) first
-const FEATURED_SKUS: BottleSKU[] = [
+const COMMON_CAMPUS_SKUS: BottleSKU[] = [
   BOTTLE_SKUS['5449000297280'],
   BOTTLE_SKUS['5449000000996'],
   BOTTLE_SKUS['6151100040119'],
   BOTTLE_SKUS['6154000002107'],
 ];
+
+function parseBinQrPayload(
+  rawText: string,
+):
+  | { ok: true; binId: string; token: string }
+  | { ok: false; error: string } {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Decoded string was empty.' };
+  }
+
+  // 1. Try JSON format: {"binId":"BIN-FUOYE-01","token":"a1b2c3d4e5f6"}
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        binId?: unknown;
+        token?: unknown;
+      };
+      const binId =
+        typeof parsed.binId === 'string' ? parsed.binId.trim() : '';
+      const token =
+        typeof parsed.token === 'string'
+          ? parsed.token.trim().toLowerCase()
+          : '';
+
+      if (!binId) {
+        return { ok: false, error: 'JSON QR is missing "binId".' };
+      }
+      if (!/^[0-9a-f]{12}$/.test(token)) {
+        return {
+          ok: false,
+          error: `JSON "token" must be 12 hex chars (got "${token || 'empty'}").`,
+        };
+      }
+      return { ok: true, binId, token };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Malformed JSON';
+      return { ok: false, error: `JSON parse error: ${msg}` };
+    }
+  }
+
+  // 2. Try URL or query-string format: ?binId=BIN-FUOYE-01&token=a1b2c3d4e5f6
+  try {
+    const url =
+      trimmed.startsWith('http://') || trimmed.startsWith('https://')
+        ? new URL(trimmed)
+        : new URL(
+            trimmed.startsWith('?')
+              ? `https://redosw.local/${trimmed}`
+              : `https://redosw.local/?${trimmed}`,
+          );
+
+    const qBinId = url.searchParams.get('binId')?.trim() || '';
+    const qToken = (
+      url.searchParams.get('token') ||
+      url.searchParams.get('qrToken') ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
+    if (qBinId && /^[0-9a-f]{12}$/.test(qToken)) {
+      return { ok: true, binId: qBinId, token: qToken };
+    }
+  } catch {
+    // Fall through to detailed format error
+  }
+
+  return {
+    ok: false,
+    error:
+      'QR payload did not match {"binId","token"} JSON or ?binId=...&token=... query format.',
+  };
+}
 
 function ScanFlowContent() {
   const searchParams = useSearchParams();
@@ -54,16 +122,14 @@ function ScanFlowContent() {
     null,
   );
 
-  // Flow step state
   const [step, setStep] = useState<ScanStep>(1);
-  const [cameraOpen, setCameraOpen] = useState<boolean>(true);
 
   // Step 1: Bottle SKU
   const [manualBarcode, setManualBarcode] = useState<string>('');
   const [selectedSku, setSelectedSku] = useState<BottleSKU | null>(null);
   const [stepError, setStepError] = useState<string | null>(null);
 
-  // Step 2: Bin QR
+  // Step 2: Bin QR + visible decoder telemetry
   const [selectedBinId, setSelectedBinId] = useState<string>(
     initialBinParam || FUOYE_BINS[0].id,
   );
@@ -71,6 +137,11 @@ function ScanFlowContent() {
   const [lockedQr, setLockedQr] = useState<{
     binId: string;
     token: string;
+  } | null>(null);
+  const [qrDecodeLog, setQrDecodeLog] = useState<{
+    raw: string;
+    ok: boolean;
+    detail: string;
   } | null>(null);
 
   // Step 3: Photo capture & upload
@@ -88,11 +159,12 @@ function ScanFlowContent() {
     useState<VerifyDropoffResponse | null>(null);
   const [cooldownLeft, setCooldownLeft] = useState<number>(0);
 
-  // Load dynamic bins
   useEffect(() => {
     let active = true;
     fetch('/api/bins', { cache: 'no-store' })
-      .then((res) => (res.ok ? (res.json() as Promise<{ bins?: HotspotBin[] }>) : null))
+      .then((res) =>
+        res.ok ? (res.json() as Promise<{ bins?: HotspotBin[] }>) : null,
+      )
       .then((data) => {
         if (!active || !data?.bins || data.bins.length === 0) return;
         const loaded = data.bins;
@@ -102,7 +174,7 @@ function ScanFlowContent() {
         );
       })
       .catch(() => {
-        // Keep FUOYE_BINS fallback
+        // Retain fallback
       });
 
     return () => {
@@ -110,7 +182,6 @@ function ScanFlowContent() {
     };
   }, []);
 
-  // Track GPS when bypass is off
   useEffect(() => {
     if (
       demoBypassGps ||
@@ -128,7 +199,7 @@ function ScanFlowContent() {
         });
       },
       () => {
-        // Handled cleanly at verification time if missing
+        // Handled cleanly at submit if missing
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 },
     );
@@ -138,7 +209,6 @@ function ScanFlowContent() {
     };
   }, [demoBypassGps]);
 
-  // Tick down cooldown seconds in Step 4 when rejected for COOLDOWN_ACTIVE
   useEffect(() => {
     if (step !== 4 || cooldownLeft <= 0) {
       return;
@@ -154,64 +224,59 @@ function ScanFlowContent() {
     const sku = getSkuByBarcode(cleaned);
     if (!sku) {
       setStepError(
-        `Camera read "${cleaned || 'empty'}" — not a valid EAN-13 / UPC-A PET barcode.`,
+        `Read "${cleaned || 'empty'}" — not a valid 12/13-digit GS1 bottle barcode.`,
       );
       return;
     }
     setStepError(null);
     setSelectedSku(sku);
-    setCameraOpen(true);
     setStep(2);
   }, []);
 
-  const handleQrDetected = useCallback(
-    (rawText: string) => {
-      try {
-        const parsed = JSON.parse(rawText) as {
-          binId?: unknown;
-          token?: unknown;
-        };
-        const parsedBinId =
-          typeof parsed.binId === 'string' ? parsed.binId.trim() : '';
-        const parsedToken =
-          typeof parsed.token === 'string'
-            ? parsed.token.trim().toLowerCase()
-            : '';
+  const handleQrDetected = useCallback((rawText: string) => {
+    console.info('[ReDoSw QR Decoded]:', rawText);
+    const parsed = parseBinQrPayload(rawText);
 
-        if (!parsedBinId || !/^[0-9a-f]{12}$/.test(parsedToken)) {
-          setStepError(
-            'Scanned QR does not contain a valid ReDoSw bin session token.',
-          );
-          return;
-        }
+    if (!parsed.ok) {
+      setQrDecodeLog({
+        raw: rawText,
+        ok: false,
+        detail: parsed.error,
+      });
+      setStepError(parsed.error);
+      return;
+    }
 
-        setStepError(null);
-        setSelectedBinId(parsedBinId);
-        setLockedQr({ binId: parsedBinId, token: parsedToken });
-        setStep(3);
-      } catch {
-        setStepError(
-          'Unrecognized QR payload. Scan the live QR shown on /bin-display.',
-        );
-      }
-    },
-    [],
-  );
+    setQrDecodeLog({
+      raw: rawText,
+      ok: true,
+      detail: `Matched ${parsed.binId} (#${parsed.token.slice(0, 6)}...)`,
+    });
+    setStepError(null);
+    setSelectedBinId(parsed.binId);
+    setLockedQr({ binId: parsed.binId, token: parsed.token });
+    setStep(3);
+  }, []);
 
   const handleManualQrSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanedToken = manualToken.trim().toLowerCase();
+    const cleanedToken = manualToken.trim().toLowerCase().replace(/^#/, '');
     if (!selectedBinId) {
       setStepError('Select a bin station first.');
       return;
     }
     if (!/^[0-9a-f]{12}$/.test(cleanedToken)) {
       setStepError(
-        'Enter the 12-character hex session token shown on the bin kiosk.',
+        'Enter the exact 12-character hex token displayed on the kiosk screen.',
       );
       return;
     }
     setStepError(null);
+    setQrDecodeLog({
+      raw: `${selectedBinId}:${cleanedToken}`,
+      ok: true,
+      detail: 'Manual token locked',
+    });
     setLockedQr({ binId: selectedBinId, token: cleanedToken });
     setStep(3);
   };
@@ -275,7 +340,9 @@ function ScanFlowContent() {
       setStep(4);
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Network error verifying drop-off.';
+        err instanceof Error
+          ? err.message
+          : 'Network error verifying drop-off.';
       setVerifyResult({
         approved: false,
         errorCode: 'VISION_ERROR',
@@ -292,11 +359,11 @@ function ScanFlowContent() {
 
   const handleResetAll = () => {
     setStep(1);
-    setCameraOpen(true);
     setSelectedSku(null);
     setManualBarcode('');
     setLockedQr(null);
     setManualToken('');
+    setQrDecodeLog(null);
     setPhotoPayload(null);
     setVerifyResult(null);
     setCooldownLeft(0);
@@ -312,7 +379,6 @@ function ScanFlowContent() {
     if (code === 'QR_EXPIRED' || code === 'QR_REPLAYED') {
       setLockedQr(null);
       setManualToken('');
-      setCameraOpen(true);
       setStep(2);
       return;
     }
@@ -325,7 +391,6 @@ function ScanFlowContent() {
 
     if (code === 'INVALID_SKU') {
       setSelectedSku(null);
-      setCameraOpen(true);
       setStep(1);
       return;
     }
@@ -339,47 +404,40 @@ function ScanFlowContent() {
   }, [bins, lockedQr, selectedBinId]);
 
   return (
-    <main className="mx-auto min-h-dvh max-w-md px-4 pb-24 pt-5">
+    <main className="mx-auto min-h-dvh max-w-md px-4 pb-24 pt-4">
       {/* Header */}
       <header className="mb-4 flex items-center justify-between gap-2">
         <div>
-          <h1 className="text-lg font-bold tracking-tight text-white">
-            Guided Drop-Off
+          <h1 className="text-base font-semibold text-white">
+            Record Bottle Drop-Off
           </h1>
-          <p className="text-xs text-zinc-400">
-            Evidence-first verification in 3 steps
-          </p>
+          <p className="text-xs text-zinc-400">{lockedBinName}</p>
         </div>
 
         <button
           type="button"
           onClick={() => setDemoBypassGps(!demoBypassGps)}
-          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
             demoBypassGps
-              ? 'border-blue-500/40 bg-blue-500/15 text-blue-300'
+              ? 'border-blue-500/40 bg-blue-500/10 text-blue-300'
               : coords
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                : 'border-zinc-700 bg-zinc-900 text-zinc-300'
+                : 'border-zinc-800 bg-zinc-900 text-zinc-400'
           }`}
         >
-          {demoBypassGps ? (
-            <>
-              <ShieldCheck className="h-3.5 w-3.5" />
-              GPS Bypass ON
-            </>
-          ) : (
-            <>
-              <Navigation className="h-3.5 w-3.5" />
-              {coords ? 'GPS Locked' : 'GPS Pending'}
-            </>
-          )}
+          <Navigation className="h-3 w-3" />
+          {demoBypassGps
+            ? 'GPS Bypass: ON'
+            : coords
+              ? 'GPS Ready'
+              : 'GPS Pending'}
         </button>
       </header>
 
-      {/* 3-Step Visual Progress Indicator */}
-      <div className="mb-5 grid grid-cols-3 gap-2">
+      {/* 3-Step Bar */}
+      <div className="mb-4 grid grid-cols-3 gap-1.5">
         {[
-          { num: 1, label: '1. Bottle SKU' },
+          { num: 1, label: '1. Bottle' },
           { num: 2, label: '2. Bin QR' },
           { num: 3, label: '3. Photo' },
         ].map((item) => {
@@ -388,12 +446,12 @@ function ScanFlowContent() {
           return (
             <div
               key={item.num}
-              className={`rounded-xl border px-2.5 py-2 text-center text-[11px] font-semibold transition ${
+              className={`rounded-lg border px-2.5 py-1.5 text-center text-xs font-medium ${
                 completed
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                   : current
-                    ? 'border-blue-500/50 bg-blue-500/15 text-blue-300'
-                    : 'border-zinc-800 bg-zinc-900/60 text-zinc-500'
+                    ? 'border-zinc-600 bg-zinc-900 text-white'
+                    : 'border-zinc-800/80 bg-zinc-950 text-zinc-500'
               }`}
             >
               {item.label}
@@ -402,31 +460,42 @@ function ScanFlowContent() {
         })}
       </div>
 
-      {/* Inline error banner */}
+      {/* Error Banner */}
       {stepError && (
-        <div className="mb-4 flex items-start gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-3 text-xs text-rose-200">
+        <div className="mb-3 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-          <span>{stepError}</span>
+          <span className="break-words">{stepError}</span>
         </div>
       )}
 
-      {/* Locked Step Summary Chips (visible in Steps 2 & 3) */}
+      {/* Raw QR Decoder Feedback Toast/Banner */}
+      {qrDecodeLog && step <= 3 && (
+        <div
+          className={`mb-3 rounded-xl border px-3 py-2 font-mono text-[11px] ${
+            qrDecodeLog.ok
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+          }`}
+        >
+          <p className="truncate">Decoded: {qrDecodeLog.raw}</p>
+          <p className="mt-0.5 text-[10px] opacity-85">{qrDecodeLog.detail}</p>
+        </div>
+      )}
+
+      {/* Locked Step Summary Rows */}
       {(selectedSku || lockedQr) && step < 4 && (
-        <div className="mb-4 space-y-2">
+        <div className="mb-4 divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
           {selectedSku && (
-            <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-2 px-3 py-2.5">
               <div className="min-w-0">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
-                  Bottle SKU Verified
-                </p>
-                <p className="truncate text-xs font-semibold text-white">
-                  {selectedSku.brand} • {selectedSku.volumeMl}ml •{' '}
-                  {selectedSku.weightGrams}g PET •{' '}
-                  <span className="font-mono text-emerald-300">
+                <p className="truncate text-xs font-medium text-white">
+                  {selectedSku.brand} · {selectedSku.volumeMl}ml ·{' '}
+                  {selectedSku.weightGrams}g PET ·{' '}
+                  <span className="font-mono text-emerald-400">
                     +{selectedSku.points} pts
                   </span>
                 </p>
-                <p className="mt-0.5 truncate font-mono text-[10px] tabular-nums text-emerald-200/80">
+                <p className="truncate font-mono text-[10px] tabular-nums text-zinc-400">
                   Barcode read: {selectedSku.barcode}
                 </p>
               </div>
@@ -434,34 +503,29 @@ function ScanFlowContent() {
                 type="button"
                 onClick={() => {
                   setStep(1);
-                  setCameraOpen(true);
                   setStepError(null);
                 }}
-                className="shrink-0 text-[11px] font-semibold text-zinc-300 underline-offset-2 hover:text-white hover:underline"
+                className="shrink-0 text-xs text-zinc-400 hover:text-white"
               >
-                Change
+                Edit
               </button>
             </div>
           )}
 
           {lockedQr && step === 3 && (
-            <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2.5 shadow-sm shadow-emerald-500/10">
+            <div className="flex items-center justify-between gap-2 px-3 py-2.5">
               <div className="min-w-0">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
-                  Live Bin Session Locked
-                </p>
-                <p className="truncate font-mono text-xs font-semibold text-white">
-                  {lockedQr.binId} • Token #{lockedQr.token.slice(0, 4)}...
+                <p className="truncate font-mono text-xs text-emerald-300">
+                  {lockedQr.binId} · #{lockedQr.token.slice(0, 6)}...
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   setStep(2);
-                  setCameraOpen(true);
                   setStepError(null);
                 }}
-                className="shrink-0 text-[11px] font-semibold text-zinc-200 underline-offset-2 hover:text-white hover:underline"
+                className="shrink-0 text-xs text-zinc-400 hover:text-white"
               >
                 Rescan
               </button>
@@ -472,118 +536,106 @@ function ScanFlowContent() {
 
       {/* STEP 1: BOTTLE BARCODE */}
       {step === 1 && (
-        <section className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/70 p-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Barcode className="h-4 w-4 text-blue-400" />
-              <h2 className="text-sm font-semibold text-white">
-                Scan PET Bottle Barcode
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => setCameraOpen((v) => !v)}
-              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:text-white"
-            >
-              {cameraOpen ? 'Pause Camera' : 'Resume Camera'}
-            </button>
+        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
+          <div>
+            <h2 className="text-sm font-medium text-white">
+              Step 1: Bottle Barcode
+            </h2>
+            <p className="text-xs text-zinc-400">
+              Scan the EAN-13 / UPC-A barcode on the label or enter digits below.
+            </p>
           </div>
 
           <CameraScanner
+            key="barcode"
             mode="barcode"
-            active={step === 1 && cameraOpen}
+            active={step === 1}
             onDecode={lockSkuAndAdvance}
           />
 
-          {/* Manual EAN/UPC Entry & Common Campus SKUs */}
           <div className="space-y-3 border-t border-zinc-800 pt-3">
-            <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-              Manual GS1 Barcode or Torn-Label Select
-            </p>
-
             <div className="flex gap-2">
               <input
                 type="text"
                 inputMode="numeric"
                 value={manualBarcode}
                 onChange={(e) => setManualBarcode(e.target.value)}
-                placeholder="12 or 13-digit EAN-13 / UPC-A barcode..."
-                className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder-zinc-500 outline-none focus:border-blue-500"
+                placeholder="12 or 13-digit barcode..."
+                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
               />
               <button
                 type="button"
                 onClick={() => lockSkuAndAdvance(manualBarcode)}
-                className="rounded-xl bg-blue-500 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-blue-400"
+                className="rounded-lg bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white"
               >
-                Verify
+                Use Code
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-2">
-              {FEATURED_SKUS.map((sku) => (
-                <button
-                  key={sku.barcode}
-                  type="button"
-                  onClick={() => lockSkuAndAdvance(sku.barcode)}
-                  className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2.5 text-left transition hover:border-emerald-500/40 hover:bg-zinc-950"
-                >
-                  <div>
-                    <p className="text-xs font-semibold text-zinc-100">
-                      {sku.brand}
-                    </p>
-                    <p className="font-mono text-[10px] text-zinc-400">
-                      {sku.barcode} • {sku.weightGrams}g PET
-                    </p>
-                  </div>
-                  <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 font-mono text-[11px] font-bold tabular-nums text-emerald-300">
-                    +{sku.points} pts
-                  </span>
-                </button>
-              ))}
+            <div>
+              <p className="mb-1.5 text-[11px] text-zinc-400">
+                Torn or missing label? Pick bottle size:
+              </p>
+              <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-zinc-950">
+                {COMMON_CAMPUS_SKUS.map((sku) => (
+                  <button
+                    key={sku.barcode}
+                    type="button"
+                    onClick={() => lockSkuAndAdvance(sku.barcode)}
+                    className="flex w-full items-center justify-between px-3 py-2.5 text-left transition hover:bg-zinc-900"
+                  >
+                    <div>
+                      <p className="text-xs font-medium text-zinc-100">
+                        {sku.brand}
+                      </p>
+                      <p className="font-mono text-[10px] text-zinc-500">
+                        {sku.barcode} · {sku.volumeMl}ml · {sku.weightGrams}g
+                      </p>
+                    </div>
+                    <span className="font-mono text-xs font-semibold tabular-nums text-emerald-400">
+                      +{sku.points} pts
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </section>
       )}
 
-      {/* STEP 2: ROTATING BIN QR */}
+      {/* STEP 2: BIN QR */}
       {step === 2 && (
-        <section className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/70 p-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <QrCode className="h-4 w-4 text-emerald-400" />
-              <h2 className="text-sm font-semibold text-white">
-                Scan Live Bin Kiosk QR
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => setCameraOpen((v) => !v)}
-              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:text-white"
-            >
-              {cameraOpen ? 'Pause Camera' : 'Resume Camera'}
-            </button>
+        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
+          <div>
+            <h2 className="text-sm font-medium text-white">
+              Step 2: Bin Kiosk QR
+            </h2>
+            <p className="text-xs text-zinc-400">
+              Point at the rotating QR on the bin screen, or paste the 12-char
+              token.
+            </p>
           </div>
 
           <CameraScanner
+            key="qr"
             mode="qr"
-            active={step === 2 && cameraOpen}
+            active={step === 2}
             onDecode={handleQrDetected}
           />
 
-          {/* Manual Bin + Token Fallback */}
           <form
             onSubmit={handleManualQrSubmit}
-            className="space-y-3 border-t border-zinc-800 pt-3"
+            className="space-y-2.5 border-t border-zinc-800 pt-3"
           >
-            <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-              Manual Token Fallback (Harsh Lighting)
+            <p className="text-[11px] text-zinc-400">
+              Or enter station &amp; 12-char token manually:
             </p>
 
             <div className="relative">
               <select
                 value={selectedBinId}
                 onChange={(e) => setSelectedBinId(e.target.value)}
-                className="w-full appearance-none rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 pr-8 text-xs font-medium text-zinc-100 outline-none focus:border-emerald-500"
+                className="w-full appearance-none rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 pr-8 text-xs text-zinc-100 outline-none focus:border-emerald-500"
               >
                 {bins.map((bin) => (
                   <option key={bin.id} value={bin.id}>
@@ -591,7 +643,7 @@ function ScanFlowContent() {
                   </option>
                 ))}
               </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-3 h-4 w-4 text-zinc-400" />
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-2.5 h-4 w-4 text-zinc-500" />
             </div>
 
             <div className="flex gap-2">
@@ -599,51 +651,52 @@ function ScanFlowContent() {
                 type="text"
                 value={manualToken}
                 onChange={(e) => setManualToken(e.target.value)}
-                placeholder="12-char kiosk token (e.g. a1b2c3d4e5f6)"
-                className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
+                placeholder="12-char token from kiosk..."
+                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
               />
               <button
                 type="submit"
-                className="rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
               >
-                Lock QR
+                Confirm
               </button>
             </div>
           </form>
         </section>
       )}
 
-      {/* STEP 3: DROP-OFF PHOTO & AUDIT SUBMISSION */}
+      {/* STEP 3: DROP-OFF PHOTO */}
       {step === 3 && (
-        <section className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/70 p-4">
+        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
           <div>
-            <h2 className="text-sm font-semibold text-white">
-              Snap Drop-Off Proof Photo
+            <h2 className="text-sm font-medium text-white">
+              Step 3: Drop-Off Photo
             </h2>
             <p className="mt-0.5 text-xs text-zinc-400">
-              Show the empty/crushed bottle going into{' '}
-              <span className="text-zinc-200">{lockedBinName}</span>.
+              Make sure both the empty bottle and the bin opening are clearly in
+              frame.
             </p>
           </div>
 
+          <div className="grid grid-cols-2 gap-2 rounded-xl border border-zinc-800 bg-zinc-950 p-2.5 text-[11px] text-zinc-300">
+            <div>1. Bottle uncapped / drained</div>
+            <div>2. Held at or inside bin</div>
+          </div>
+
           {!photoPayload ? (
-            <div className="space-y-2.5">
-              <label className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-zinc-700 bg-zinc-950/80 px-5 py-9 text-center transition hover:border-emerald-500/60 hover:bg-zinc-950">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
-                  {isCompressing ? (
-                    <Loader2 className="h-7 w-7 animate-spin" />
-                  ) : (
-                    <Camera className="h-7 w-7" />
-                  )}
-                </div>
+            <div className="space-y-2">
+              <label className="flex cursor-pointer flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-zinc-700 bg-zinc-950 px-5 py-8 text-center transition hover:border-emerald-500/60">
+                {isCompressing ? (
+                  <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
+                ) : (
+                  <Camera className="h-6 w-6 text-emerald-400" />
+                )}
                 <div>
-                  <p className="text-sm font-semibold text-white">
-                    {isCompressing
-                      ? 'Compressing photo...'
-                      : 'Tap to Capture Drop-Off Photo'}
+                  <p className="text-xs font-semibold text-white">
+                    {isCompressing ? 'Compressing photo...' : 'Take Photo'}
                   </p>
-                  <p className="mt-1 text-xs text-zinc-400">
-                    Opens rear camera &amp; compresses to ~100–200KB
+                  <p className="mt-0.5 text-[11px] text-zinc-500">
+                    Compressed client-side (~120KB JPEG)
                   </p>
                 </div>
                 <input
@@ -655,8 +708,8 @@ function ScanFlowContent() {
                 />
               </label>
 
-              <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white">
-                <span>Or choose photo from device / laptop</span>
+              <label className="flex w-full cursor-pointer items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white">
+                <span>Choose existing image</span>
                 <input
                   type="file"
                   accept="image/*"
@@ -667,21 +720,21 @@ function ScanFlowContent() {
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="relative overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950">
+              <div className="relative overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={photoPayload.dataUrl}
-                  alt="Drop-off evidence preview"
-                  className="max-h-64 w-full object-cover"
+                  alt="Drop-off preview"
+                  className="max-h-60 w-full object-cover"
                 />
-                <span className="absolute bottom-2.5 right-2.5 rounded-full border border-zinc-700 bg-zinc-950/85 px-2.5 py-1 font-mono text-[10px] font-semibold tabular-nums text-zinc-200 backdrop-blur-md">
-                  JPEG • ~{photoPayload.sizeKb}KB
+                <span className="absolute bottom-2 right-2 rounded border border-zinc-800 bg-zinc-950/90 px-2 py-0.5 font-mono text-[10px] tabular-nums text-zinc-300">
+                  {photoPayload.sizeKb} KB
                 </span>
               </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <label className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-300 transition hover:text-white">
-                  Retake Photo
+              <div className="flex items-center gap-2">
+                <label className="cursor-pointer rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs font-medium text-zinc-300 hover:text-white">
+                  Retake
                   <input
                     type="file"
                     accept="image/*"
@@ -695,18 +748,15 @@ function ScanFlowContent() {
                   type="button"
                   disabled={isSubmitting}
                   onClick={() => void handleVerifyDropoff()}
-                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-400 to-blue-500 px-4 py-2.5 text-xs font-bold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110 disabled:opacity-60"
+                  className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-60"
                 >
                   {isSubmitting ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      Auditing with Gemma 4...
+                      Verifying photo...
                     </>
                   ) : (
-                    <>
-                      <Sparkles className="h-4 w-4" />
-                      Verify Drop-Off with Gemma 4
-                    </>
+                    'Submit Drop-Off'
                   )}
                 </button>
               </div>
@@ -715,41 +765,39 @@ function ScanFlowContent() {
         </section>
       )}
 
-      {/* STEP 4: VERIFICATION RESULT CARD */}
+      {/* STEP 4: VERIFICATION RESULT */}
       {step === 4 && verifyResult && (
         <section
-          className={`space-y-4 rounded-3xl border p-5 ${
+          className={`space-y-4 rounded-2xl border p-4 ${
             verifyResult.approved
-              ? 'border-emerald-500/40 bg-emerald-500/10'
-              : 'border-rose-500/40 bg-rose-500/10'
+              ? 'border-emerald-500/40 bg-zinc-900/60'
+              : 'border-rose-500/40 bg-zinc-900/60'
           }`}
         >
           {verifyResult.approved ? (
             <>
-              <div className="flex items-center gap-3">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500 text-zinc-950">
-                  <CheckCircle2 className="h-7 w-7" />
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500 text-zinc-950">
+                    <Check className="h-5 w-5 stroke-[2.5]" />
+                  </div>
+                  <div>
+                    <p className="text-xs text-emerald-400">Approved</p>
+                    <h2 className="font-mono text-xl font-bold tabular-nums text-white">
+                      +{verifyResult.pointsAwarded} pts
+                    </h2>
+                  </div>
                 </div>
-                <div>
-                  <span className="rounded-full border border-emerald-500/40 bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                    Drop-Off Verified
-                  </span>
-                  <h2 className="mt-1 font-mono text-2xl font-bold tabular-nums text-white">
-                    +{verifyResult.pointsAwarded} pts
-                  </h2>
+
+                <div className="text-right">
+                  <p className="text-[11px] text-zinc-400">New balance</p>
+                  <p className="font-mono text-sm font-semibold tabular-nums text-white">
+                    {verifyResult.newBalance} pts
+                  </p>
                 </div>
               </div>
 
-              <p className="text-xs leading-relaxed text-zinc-200">
-                {verifyResult.message}
-              </p>
-
-              <div className="flex items-center justify-between rounded-2xl border border-emerald-500/25 bg-zinc-950/80 px-3.5 py-2.5 text-xs">
-                <span className="text-zinc-400">Updated Wallet Balance</span>
-                <span className="font-mono text-base font-bold tabular-nums text-emerald-300">
-                  {verifyResult.newBalance} pts
-                </span>
-              </div>
+              <p className="text-xs text-zinc-300">{verifyResult.message}</p>
 
               {verifyResult.visionAudit && (
                 <VisionAuditChecklist
@@ -758,53 +806,47 @@ function ScanFlowContent() {
                 />
               )}
 
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="grid grid-cols-2 gap-2 pt-1">
                 <Link
                   href="/wallet"
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-zinc-950 transition hover:bg-emerald-400"
+                  className="flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
                 >
-                  <Wallet className="h-4 w-4" />
-                  View Wallet
+                  Open Wallet
                 </Link>
                 <button
                   type="button"
                   onClick={handleResetAll}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-xs font-semibold text-white transition hover:border-zinc-600"
+                  className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-xs font-medium text-zinc-200 hover:bg-zinc-900"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  Recycle Another
+                  Next Bottle
                 </button>
               </div>
             </>
           ) : (
             <>
               <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-400">
-                    <AlertTriangle className="h-6 w-6" />
-                  </div>
-                  <div>
-                    <span className="rounded-md border border-rose-500/40 bg-rose-500/20 px-2 py-0.5 font-mono text-[11px] font-bold text-rose-300">
-                      {verifyResult.errorCode || 'VERIFICATION_FAILED'}
-                    </span>
-                    <h2 className="mt-1 text-base font-bold text-white">
-                      Drop-Off Rejected
-                    </h2>
-                  </div>
+                <div>
+                  <span className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-300">
+                    {verifyResult.errorCode || 'REJECTED'}
+                  </span>
+                  <h2 className="mt-1.5 text-sm font-semibold text-white">
+                    Drop-off not approved
+                  </h2>
                 </div>
               </div>
 
-              <p className="text-xs leading-relaxed text-rose-100">
+              <p className="text-xs leading-relaxed text-zinc-300">
                 {verifyResult.message}
               </p>
 
               {cooldownLeft > 0 && (
-                <div className="flex items-center justify-between rounded-2xl border border-rose-500/30 bg-zinc-950/80 px-3.5 py-2.5 text-xs">
-                  <span className="flex items-center gap-1.5 text-zinc-300">
-                    <Clock className="h-4 w-4 text-rose-400" />
+                <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
+                  <span className="flex items-center gap-1.5 text-zinc-400">
+                    <Clock className="h-3.5 w-3.5 text-rose-400" />
                     Cooldown remaining
                   </span>
-                  <span className="font-mono text-base font-bold tabular-nums text-rose-300">
+                  <span className="font-mono font-semibold tabular-nums text-rose-300">
                     {cooldownLeft}s
                   </span>
                 </div>
@@ -817,11 +859,11 @@ function ScanFlowContent() {
                 />
               )}
 
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
                   onClick={handleRetryFromFailure}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-rose-400"
+                  className="flex items-center justify-center gap-1.5 rounded-lg bg-zinc-100 px-4 py-2.5 text-xs font-semibold text-zinc-950 hover:bg-white"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   Try Again
@@ -829,7 +871,7 @@ function ScanFlowContent() {
                 <button
                   type="button"
                   onClick={handleResetAll}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-xs font-semibold text-zinc-200 transition hover:text-white"
+                  className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-xs font-medium text-zinc-300 hover:text-white"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   Start Over
@@ -848,7 +890,7 @@ export default function ScanPage() {
     <Suspense
       fallback={
         <div className="mx-auto flex min-h-dvh max-w-md items-center justify-center px-4 text-xs text-zinc-400">
-          Loading ReDoSw scanner...
+          Loading scanner...
         </div>
       }
     >

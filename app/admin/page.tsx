@@ -4,15 +4,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
+  ArrowLeft,
   Crosshair,
-  ExternalLink,
   MapPin,
-  PlusCircle,
   QrCode,
   Recycle,
   RefreshCw,
   RotateCcw,
-  ShieldAlert,
   Trash2,
 } from 'lucide-react';
 import { FUOYE_BINS } from '@/lib/catalog';
@@ -26,7 +24,7 @@ const HotspotMap = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="h-64 w-full animate-pulse rounded-3xl border border-zinc-800 bg-zinc-900/70" />
+      <div className="h-64 w-full rounded-2xl border border-zinc-800 bg-zinc-900/40" />
     ),
   },
 );
@@ -36,7 +34,6 @@ export default function AdminPage() {
   const [selectedBinId, setSelectedBinId] = useState<string | null>(null);
   const [isLoadingBins, setIsLoadingBins] = useState<boolean>(false);
 
-  // Pin form state
   const [name, setName] = useState<string>('');
   const [landmark, setLandmark] = useState<string>('');
   const [lat, setLat] = useState<string>('');
@@ -52,7 +49,6 @@ export default function AdminPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [isResetting, setIsResetting] = useState<boolean>(false);
 
-  // Feedback banner
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -89,7 +85,7 @@ export default function AdminPage() {
         }
       })
       .catch(() => {
-        // Keep fallback
+        // Retain fallback
       });
 
     return () => {
@@ -125,7 +121,7 @@ export default function AdminPage() {
         setIsLocating(false);
         setFeedback({
           type: 'error',
-          text: `GPS lock failed: ${error.message}. Make sure location permission is allowed.`,
+          text: `GPS lock failed: ${error.message}`,
         });
       },
       {
@@ -146,7 +142,7 @@ export default function AdminPage() {
     if (!name.trim() || !landmark.trim()) {
       setFeedback({
         type: 'error',
-        text: 'Please enter both a bin name and landmark.',
+        text: 'Enter both a station name and landmark.',
       });
       return;
     }
@@ -154,7 +150,7 @@ export default function AdminPage() {
     if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
       setFeedback({
         type: 'error',
-        text: 'Please provide valid Latitude and Longitude coordinates (or tap Use My Current GPS Location).',
+        text: 'Provide valid coordinates via GPS or by clicking the map.',
       });
       return;
     }
@@ -187,7 +183,7 @@ export default function AdminPage() {
       setGpsAccuracy(null);
       setFeedback({
         type: 'success',
-        text: `Pinned ${data.bin.id} (${data.bin.name}) with ${data.bin.radiusMeters}m geofence.`,
+        text: `Added ${data.bin.id} (${data.bin.name}).`,
         newBinId: data.bin.id,
       });
     } catch (err) {
@@ -212,7 +208,7 @@ export default function AdminPage() {
       setBins((prev) => prev.filter((b) => b.id !== binId));
       setFeedback({
         type: 'success',
-        text: `Removed custom hotspot ${binId}.`,
+        text: `Deleted ${binId}.`,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to delete bin';
@@ -241,7 +237,7 @@ export default function AdminPage() {
       }
       setFeedback({
         type: 'success',
-        text: `${data.message} Balance: ${data.wallet?.points ?? 80} pts. Custom pinned bins preserved.`,
+        text: `${data.message} (${data.wallet?.points ?? 80} pts).`,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Reset failed';
@@ -268,51 +264,43 @@ export default function AdminPage() {
   }, [lat, lng, radiusMeters]);
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 selection:bg-emerald-500/30">
-      {/* Background Glow */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -top-40 left-1/3 h-96 w-[38rem] rounded-full bg-emerald-500/10 blur-3xl" />
-        <div className="absolute bottom-0 right-1/4 h-80 w-96 rounded-full bg-sky-500/10 blur-3xl" />
-      </div>
-
-      {/* Header */}
-      <header className="relative z-10 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-4">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100">
+      <header className="border-b border-zinc-800 bg-zinc-950">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-5 py-3.5">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-sky-500 text-zinc-950 shadow-lg shadow-emerald-500/20">
-              <Recycle className="h-6 w-6 stroke-[2.4]" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-xl font-bold tracking-tight text-white">
-                  ReDoSw Admin Bin Console
-                </h1>
-                <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-xs font-semibold text-sky-300">
-                  STAGE OPS
-                </span>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              App
+            </Link>
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500 text-zinc-950">
+                <Recycle className="h-4 w-4 stroke-[2.5]" />
               </div>
-              <p className="text-xs text-zinc-400">
-                Drop live GPS hotspot pins & manage Build54 demo state
-              </p>
+              <div>
+                <h1 className="text-sm font-semibold text-white">
+                  Station Admin
+                </h1>
+              </div>
             </div>
           </div>
 
           <Link
             href="/bin-display"
-            className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-sm font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
           >
-            <QrCode className="h-4 w-4" />
-            Open Live Kiosk
-            <ExternalLink className="h-3.5 w-3.5" />
+            <QrCode className="h-3.5 w-3.5 text-emerald-400" />
+            Kiosk Display
           </Link>
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto max-w-6xl space-y-6 px-6 py-8">
-        {/* Status Banner */}
+      <main className="mx-auto max-w-5xl space-y-5 px-5 py-6">
         {feedback && (
           <div
-            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm ${
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
               feedback.type === 'success'
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
                 : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
@@ -322,7 +310,7 @@ export default function AdminPage() {
             {feedback.newBinId && (
               <Link
                 href={`/bin-display?binId=${encodeURIComponent(feedback.newBinId)}`}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
               >
                 <QrCode className="h-3.5 w-3.5" />
                 Open Kiosk QR
@@ -331,27 +319,16 @@ export default function AdminPage() {
           </div>
         )}
 
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Left Column: Map Tap-to-Pin + Pin New Bin Form + Stage Quick Controls */}
-          <div className="space-y-6 lg:col-span-5">
-            {/* Interactive Tap-to-Pin Map */}
-            <section className="rounded-3xl border border-zinc-800 bg-zinc-900/75 p-4 shadow-xl backdrop-blur-xl">
-              <div className="mb-3 flex items-center justify-between gap-2 px-1">
-                <div>
-                  <h2 className="text-sm font-bold text-white">
-                    Tap Map to Drop or Fine-Tune Pin
-                  </h2>
-                  <p className="text-[11px] text-zinc-400">
-                    {draftPin
-                      ? `Previewing ${draftPin.radiusMeters}m geofence at ${draftPin.lat.toFixed(4)}, ${draftPin.lng.toFixed(4)}`
-                      : 'Tap anywhere on the map or use GPS below'}
-                  </p>
-                </div>
-                {draftPin && (
-                  <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-sky-300">
-                    Draft Pin
-                  </span>
-                )}
+        <div className="grid gap-5 lg:grid-cols-12">
+          <div className="space-y-5 lg:col-span-5">
+            {/* Map Picker */}
+            <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-3.5">
+              <div className="mb-2.5 flex items-center justify-between px-0.5">
+                <span className="text-xs font-medium text-zinc-300">
+                  {draftPin
+                    ? `Draft: ${draftPin.lat.toFixed(5)}, ${draftPin.lng.toFixed(5)} (${draftPin.radiusMeters}m)`
+                    : 'Click map to choose pin coordinates'}
+                </span>
               </div>
 
               <HotspotMap
@@ -366,55 +343,43 @@ export default function AdminPage() {
                   setGpsAccuracy(null);
                   setSelectedBinId(null);
                 }}
-                heightClass="h-64"
+                heightClass="h-60"
               />
             </section>
 
-            {/* Pin New Bin Card */}
-            <section className="rounded-3xl border border-zinc-800 bg-zinc-900/75 p-6 shadow-xl backdrop-blur-xl">
-              <div className="mb-5 flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-lg font-bold text-white">
-                    Pin New Hotspot Bin
-                  </h2>
-                  <p className="text-xs text-zinc-400">
-                    Immediately active across tokens, geofence &amp; kiosk
-                  </p>
-                </div>
-                <PlusCircle className="h-5 w-5 text-emerald-400" />
-              </div>
+            {/* Pin Form */}
+            <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5">
+              <h2 className="mb-3 text-sm font-semibold text-white">
+                Add Collection Station
+              </h2>
 
-              {/* 1-Tap GPS Button */}
               <button
                 type="button"
                 onClick={handleUseCurrentGps}
                 disabled={isLocating}
-                className="mb-5 flex w-full items-center justify-center gap-2 rounded-2xl border border-sky-500/40 bg-sky-500/15 px-4 py-3 text-sm font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-60"
+                className="mb-4 flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-800 disabled:opacity-60"
               >
                 <Crosshair
-                  className={`h-4 w-4 text-sky-400 ${isLocating ? 'animate-spin' : ''}`}
+                  className={`h-3.5 w-3.5 text-emerald-400 ${isLocating ? 'animate-spin' : ''}`}
                 />
                 {isLocating
-                  ? 'Acquiring High-Accuracy GPS...'
+                  ? 'Reading GPS...'
                   : 'Use My Current GPS Location'}
               </button>
 
               {gpsAccuracy !== null && (
-                <div className="mb-4 flex items-center justify-between rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-300">
-                  <span>GPS coordinates locked</span>
-                  <span className="font-mono font-semibold">
-                    Accuracy ±{gpsAccuracy}m
-                  </span>
-                </div>
+                <p className="mb-3 font-mono text-[11px] text-emerald-400">
+                  GPS locked (±{gpsAccuracy}m)
+                </p>
               )}
 
-              <form onSubmit={handlePinBin} className="space-y-4">
+              <form onSubmit={handlePinBin} className="space-y-3">
                 <div>
                   <label
                     htmlFor="bin-name"
-                    className="mb-1.5 block text-xs font-medium text-zinc-300"
+                    className="mb-1 block text-xs text-zinc-400"
                   >
-                    Bin Name
+                    Station name
                   </label>
                   <input
                     id="bin-name"
@@ -422,15 +387,15 @@ export default function AdminPage() {
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Build54 Hack Day Stage"
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
+                    placeholder="Auditorium Entrance"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder-zinc-600 outline-none focus:border-emerald-500"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="bin-landmark"
-                    className="mb-1.5 block text-xs font-medium text-zinc-300"
+                    className="mb-1 block text-xs text-zinc-400"
                   >
                     Landmark
                   </label>
@@ -440,16 +405,16 @@ export default function AdminPage() {
                     required
                     value={landmark}
                     onChange={(e) => setLandmark(e.target.value)}
-                    placeholder="Main Auditorium Entrance"
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
+                    placeholder="Beside Build54 Registration Desk"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder-zinc-600 outline-none focus:border-emerald-500"
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label
                       htmlFor="bin-lat"
-                      className="mb-1.5 block text-xs font-medium text-zinc-300"
+                      className="mb-1 block text-xs text-zinc-400"
                     >
                       Latitude
                     </label>
@@ -461,13 +426,13 @@ export default function AdminPage() {
                       value={lat}
                       onChange={(e) => setLat(e.target.value)}
                       placeholder="7.781000"
-                      className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 font-mono text-sm text-white placeholder-zinc-500 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
+                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div>
                     <label
                       htmlFor="bin-lng"
-                      className="mb-1.5 block text-xs font-medium text-zinc-300"
+                      className="mb-1 block text-xs text-zinc-400"
                     >
                       Longitude
                     </label>
@@ -479,14 +444,14 @@ export default function AdminPage() {
                       value={lng}
                       onChange={(e) => setLng(e.target.value)}
                       placeholder="5.318200"
-                      className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 font-mono text-sm text-white placeholder-zinc-500 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
+                      className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder-zinc-600 outline-none focus:border-emerald-500"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <span className="mb-1.5 block text-xs font-medium text-zinc-300">
-                    Geofence Radius
+                  <span className="mb-1 block text-xs text-zinc-400">
+                    Geofence radius
                   </span>
                   <div className="grid grid-cols-3 gap-2">
                     {RADIUS_OPTIONS.map((option) => (
@@ -494,10 +459,10 @@ export default function AdminPage() {
                         key={option}
                         type="button"
                         onClick={() => setRadiusMeters(option)}
-                        className={`rounded-xl border px-3 py-2 text-sm font-semibold transition ${
+                        className={`rounded-lg border py-1.5 font-mono text-xs font-medium transition ${
                           radiusMeters === option
-                            ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
-                            : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                         }`}
                       >
                         {option}m
@@ -509,36 +474,27 @@ export default function AdminPage() {
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="mt-2 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-400 to-sky-400 px-4 py-3 text-sm font-bold text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110 disabled:opacity-60"
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
                 >
-                  <MapPin className="h-4 w-4" />
-                  {isSubmitting ? 'Pinning Hotspot...' : 'Pin Hotspot Bin'}
+                  <MapPin className="h-3.5 w-3.5" />
+                  {isSubmitting ? 'Saving...' : 'Pin Hotspot Bin'}
                 </button>
               </form>
             </section>
 
-            {/* Stage Quick Controls Card */}
-            <section className="rounded-3xl border border-zinc-800 bg-zinc-900/75 p-6 shadow-xl backdrop-blur-xl">
-              <div className="mb-4 flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-bold text-white">
-                    Stage Quick Controls
-                  </h2>
-                  <p className="text-xs text-zinc-400">
-                    Prep demo-student before judging (preserves custom pins)
-                  </p>
-                </div>
-                <ShieldAlert className="h-5 w-5 text-amber-400" />
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
+            {/* Demo Reset */}
+            <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5">
+              <h2 className="mb-3 text-sm font-semibold text-white">
+                Demo State Controls
+              </h2>
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   disabled={isResetting}
                   onClick={() => void handleAdminReset(false)}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800/90 px-4 py-2.5 text-sm font-semibold text-zinc-100 transition hover:border-emerald-500/50 hover:bg-zinc-800 disabled:opacity-60"
+                  className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 hover:border-zinc-700 disabled:opacity-60"
                 >
-                  <RefreshCw className="h-4 w-4 text-emerald-400" />
+                  <RefreshCw className="h-3.5 w-3.5 text-emerald-400" />
                   Reset Cooldown &amp; QR
                 </button>
 
@@ -546,41 +502,35 @@ export default function AdminPage() {
                   type="button"
                   disabled={isResetting}
                   onClick={() => void handleAdminReset(true)}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-60"
+                  className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 hover:border-zinc-700 disabled:opacity-60"
                 >
-                  <RotateCcw className="h-4 w-4 text-amber-400" />
+                  <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
                   Full Demo Reset
                 </button>
               </div>
             </section>
           </div>
 
-          {/* Right Column: Active Bins List */}
-          <section className="rounded-3xl border border-zinc-800 bg-zinc-900/75 p-6 shadow-xl backdrop-blur-xl lg:col-span-7">
-            <div className="mb-5 flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-bold text-white">
-                  Active Campus Hotspot Bins ({bins.length})
-                </h2>
-                <p className="text-xs text-zinc-400">
-                  Launch any bin on the projector kiosk or remove custom pins
-                </p>
-              </div>
-
+          {/* Stations List */}
+          <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 lg:col-span-7">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-white">
+                Stations ({bins.length})
+              </h2>
               <button
                 type="button"
                 onClick={() => void loadBins()}
                 disabled={isLoadingBins}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800/80 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300 hover:text-white"
               >
                 <RefreshCw
-                  className={`h-3.5 w-3.5 ${isLoadingBins ? 'animate-spin text-emerald-400' : ''}`}
+                  className={`h-3 w-3 ${isLoadingBins ? 'animate-spin' : ''}`}
                 />
                 Refresh
               </button>
             </div>
 
-            <div className="space-y-3">
+            <div className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-950">
               {bins.map((bin) => {
                 const isSeed = SEED_BIN_IDS.has(bin.id);
                 const isSelected = selectedBinId === bin.id;
@@ -588,36 +538,29 @@ export default function AdminPage() {
                   <div
                     key={bin.id}
                     onClick={() => setSelectedBinId(bin.id)}
-                    className={`flex cursor-pointer flex-col justify-between gap-4 rounded-2xl border p-4 transition sm:flex-row sm:items-center ${
-                      isSelected
-                        ? 'border-emerald-500/60 bg-emerald-500/10'
-                        : 'border-zinc-800 bg-zinc-950/70 hover:border-zinc-700'
+                    className={`flex cursor-pointer flex-col justify-between gap-3 p-3.5 transition sm:flex-row sm:items-center ${
+                      isSelected ? 'bg-zinc-900' : 'hover:bg-zinc-900/50'
                     }`}
                   >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-sky-300">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-semibold text-emerald-400">
                           {bin.id}
                         </span>
-                        <span
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${
-                            isSeed
-                              ? 'border border-zinc-700 bg-zinc-800 text-zinc-400'
-                              : 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          }`}
-                        >
-                          {isSeed ? 'Seed' : 'Custom Pin'}
+                        <span className="font-mono text-[11px] text-zinc-500">
+                          {bin.radiusMeters}m
                         </span>
-                        <span className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-xs text-zinc-300">
-                          {bin.radiusMeters}m geofence
-                        </span>
+                        {!isSeed && (
+                          <span className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                            Custom
+                          </span>
+                        )}
                       </div>
-
-                      <h3 className="text-base font-bold text-white">
+                      <h3 className="text-sm font-medium text-white">
                         {bin.name}
                       </h3>
                       <p className="text-xs text-zinc-400">{bin.landmark}</p>
-                      <p className="font-mono text-xs text-zinc-500">
+                      <p className="font-mono text-[11px] text-zinc-500">
                         {bin.lat.toFixed(6)}, {bin.lng.toFixed(6)}
                       </p>
                     </div>
@@ -628,9 +571,9 @@ export default function AdminPage() {
                     >
                       <Link
                         href={`/bin-display?binId=${encodeURIComponent(bin.id)}`}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
                       >
-                        <QrCode className="h-3.5 w-3.5" />
+                        <QrCode className="h-3.5 w-3.5 text-emerald-400" />
                         Open Kiosk QR
                       </Link>
 
@@ -639,11 +582,10 @@ export default function AdminPage() {
                           type="button"
                           disabled={deletingId === bin.id}
                           onClick={() => void handleDeleteBin(bin.id)}
-                          title={`Delete ${bin.id}`}
-                          className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          {deletingId === bin.id ? '...' : 'Delete'}
+                          Delete
                         </button>
                       )}
                     </div>

@@ -5,16 +5,13 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   ArrowRight,
-  Compass,
   Crosshair,
-  Leaf,
+  ExternalLink,
   MapPin,
   Navigation,
   Pin,
   QrCode,
   Recycle,
-  ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import {
   DEMO_USER_ID,
@@ -30,7 +27,7 @@ const HotspotMap = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="h-64 w-full animate-pulse rounded-3xl border border-zinc-800 bg-zinc-900/70" />
+      <div className="h-60 w-full rounded-2xl border border-zinc-800 bg-zinc-900/40" />
     ),
   },
 );
@@ -54,7 +51,9 @@ export default function HomePage() {
     Promise.all([
       fetch(`/api/wallet?userId=${encodeURIComponent(DEMO_USER_ID)}`, {
         cache: 'no-store',
-      }).then((res) => (res.ok ? (res.json() as Promise<WalletSummary>) : null)),
+      }).then((res) =>
+        res.ok ? (res.json() as Promise<WalletSummary>) : null,
+      ),
       fetch('/api/bins', { cache: 'no-store' }).then((res) =>
         res.ok ? (res.json() as Promise<{ bins?: HotspotBin[] }>) : null,
       ),
@@ -69,7 +68,7 @@ export default function HomePage() {
         }
       })
       .catch(() => {
-        // Retain fallback state cleanly
+        // Keep seeded fallback
       });
 
     return () => {
@@ -153,139 +152,117 @@ export default function HomePage() {
   const totalGrams = wallet?.totalGramsDiverted ?? 0;
   const dailyUsed = wallet?.dailyCountUsed ?? 0;
   const dailyCap = wallet?.dailyCap ?? ANTI_FRAUD_RULES.DAILY_BOTTLE_CAP;
-  const quotaPct = Math.min(100, Math.round((dailyUsed / dailyCap) * 100));
+  const pointsToAirtime = Math.max(0, 100 - points);
 
   return (
-    <main className="mx-auto min-h-dvh max-w-md px-4 pb-24 pt-5">
-      {/* Top Header */}
-      <header className="mb-5 flex items-center justify-between gap-3">
+    <main className="mx-auto min-h-dvh max-w-md px-4 pb-24 pt-4">
+      {/* Top Bar */}
+      <header className="mb-4 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-blue-500 text-zinc-950 shadow-lg shadow-emerald-500/20">
-            <Recycle className="h-5 w-5 stroke-[2.4]" />
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500 text-zinc-950">
+            <Recycle className="h-4 w-4 stroke-[2.5]" />
           </div>
           <div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-base font-bold tracking-tight text-white">
-                ReDoSw
-              </span>
-              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
-                FUOYE
-              </span>
-            </div>
-            <p className="text-[11px] text-zinc-400">
-              Evidence-first PET rewards
-            </p>
+            <span className="text-sm font-semibold text-white">ReDoSw</span>
+            <p className="text-[11px] text-zinc-500">FUOYE Campus</p>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
           <Link
             href="/admin"
-            title="Admin Bin Pinning"
-            className="inline-flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white"
           >
-            <Pin className="h-3.5 w-3.5 text-blue-400" />
-            Pin Bin
+            <Pin className="h-3 w-3 text-zinc-400" />
+            Admin
           </Link>
           <Link
             href="/bin-display"
-            title="Live Bin Kiosk"
-            className="inline-flex items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white"
           >
-            <QrCode className="h-3.5 w-3.5 text-emerald-400" />
+            <QrCode className="h-3 w-3 text-zinc-400" />
             Kiosk
           </Link>
         </div>
       </header>
 
-      {/* Hero Stats Card */}
-      <section className="relative mb-4 overflow-hidden rounded-3xl border border-zinc-800 bg-zinc-900/70 p-5 shadow-xl">
-        <div className="pointer-events-none absolute -right-10 -top-10 h-36 w-36 rounded-full bg-emerald-500/10 blur-2xl" />
-
-        <div className="flex items-start justify-between gap-4">
+      {/* Compact Account Summary */}
+      <section className="mb-4 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4">
+        <div className="flex items-baseline justify-between gap-2">
           <div>
-            <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
-              Available Balance
-            </p>
-            <div className="mt-1 flex items-baseline gap-1.5">
-              <span className="font-mono text-4xl font-bold tracking-tight tabular-nums text-white">
+            <p className="text-[11px] text-zinc-400">Balance</p>
+            <div className="mt-0.5 flex items-baseline gap-2">
+              <span className="font-mono text-3xl font-bold tabular-nums text-white">
                 {points}
               </span>
-              <span className="text-sm font-semibold text-emerald-400">
-                pts
+              <span className="text-xs font-medium text-zinc-400">
+                pts (≈ ₦{points})
               </span>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-right">
-            <div className="flex items-center justify-end gap-1 text-[11px] text-zinc-400">
-              <Leaf className="h-3.5 w-3.5 text-emerald-400" />
-              <span>PET Diverted</span>
-            </div>
-            <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-zinc-100">
-              {totalGrams}g
-            </p>
-          </div>
+          {pointsToAirtime === 0 ? (
+            <Link
+              href="/wallet"
+              className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+            >
+              Redeem ₦100 →
+            </Link>
+          ) : (
+            <span className="font-mono text-[11px] text-zinc-400">
+              {pointsToAirtime} pts to ₦100 airtime
+            </span>
+          )}
         </div>
 
-        {/* Daily Quota Bar */}
-        <div className="mt-5 space-y-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-zinc-400">Daily Bottle Quota</span>
-            <span className="font-mono font-semibold tabular-nums text-zinc-200">
-              {dailyUsed} / {dailyCap} today
+        <div className="mt-3.5 grid grid-cols-2 gap-2 border-t border-zinc-800 pt-3 text-xs">
+          <div>
+            <span className="text-zinc-500">Diverted: </span>
+            <span className="font-mono font-medium tabular-nums text-zinc-200">
+              {totalGrams}g PET
             </span>
           </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-blue-500 transition-all duration-500"
-              style={{ width: `${quotaPct}%` }}
-            />
+          <div className="text-right">
+            <span className="text-zinc-500">Today: </span>
+            <span className="font-mono font-medium tabular-nums text-zinc-200">
+              {dailyUsed}/{dailyCap} bottles
+            </span>
           </div>
         </div>
       </section>
 
-      {/* Interactive Dark-Mode Hotspot Map (between Hero Stats and Hotspot List) */}
-      <section className="mb-4">
+      {/* Interactive Map */}
+      <section className="mb-3">
         <HotspotMap
           bins={bins}
           userLocation={coords}
           selectedBinId={selectedBinId}
           onSelectBin={setSelectedBinId}
-          heightClass="h-64"
+          heightClass="h-60"
         />
       </section>
 
-      {/* GPS Status & Demo Toggle Bar */}
-      <section className="mb-5 flex items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/70 px-3.5 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          {demoBypassGps ? (
-            <ShieldCheck className="h-4 w-4 shrink-0 text-blue-400" />
-          ) : (
-            <Navigation
-              className={`h-4 w-4 shrink-0 ${
-                coords ? 'text-emerald-400' : 'text-zinc-400'
-              }`}
-            />
-          )}
-          <div className="min-w-0">
-            <p className="truncate text-xs font-medium text-zinc-200">
-              {demoBypassGps
-                ? 'Demo GPS Bypass Active'
+      {/* Location & Stage Bypass Strip */}
+      <section className="mb-5 flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/40 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <Navigation
+            className={`h-3.5 w-3.5 shrink-0 ${
+              demoBypassGps
+                ? 'text-blue-400'
                 : coords
-                  ? `GPS Locked (±${coords.accuracy}m)`
-                  : gpsError
-                    ? 'GPS Permission Needed'
-                    : 'Acquiring GPS signal...'}
-            </p>
-            <p className="truncate text-[11px] text-zinc-400">
-              {demoBypassGps
-                ? 'Geofence override on • real GPS still shown'
-                : coords
-                  ? 'Sorted by live distance'
-                  : 'Tap Locate or enable stage bypass'}
-            </p>
-          </div>
+                  ? 'text-emerald-400'
+                  : 'text-zinc-500'
+            }`}
+          />
+          <span className="truncate text-zinc-300">
+            {demoBypassGps
+              ? 'Demo GPS bypass active'
+              : coords
+                ? `GPS ±${coords.accuracy}m`
+                : gpsError
+                  ? 'Location off'
+                  : 'Locating...'}
+          </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -294,7 +271,7 @@ export default function HomePage() {
               type="button"
               onClick={handleRequestGpsNow}
               disabled={isLocating}
-              className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
             >
               <Crosshair
                 className={`h-3 w-3 ${isLocating ? 'animate-spin' : ''}`}
@@ -308,108 +285,104 @@ export default function HomePage() {
             role="switch"
             aria-checked={demoBypassGps}
             onClick={() => setDemoBypassGps(!demoBypassGps)}
-            className={`rounded-full border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
               demoBypassGps
-                ? 'border-blue-500/50 bg-blue-500/20 text-blue-300'
-                : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-600'
+                ? 'border-blue-500/40 bg-blue-500/15 text-blue-300'
+                : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            {demoBypassGps ? 'Bypass: ON' : 'Demo Bypass'}
+            {demoBypassGps ? 'Bypass: ON' : 'Bypass GPS'}
           </button>
         </div>
       </section>
 
-      {/* Active Hotspot Bins List */}
-      <section className="space-y-3">
+      {/* Collection Points List */}
+      <section className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Compass className="h-4 w-4 text-emerald-400" />
-            <h1 className="text-sm font-semibold tracking-tight text-white">
-              Active Campus Hotspots ({bins.length})
-            </h1>
-          </div>
-          <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400">
-            <Sparkles className="h-3 w-3 text-emerald-400" />
-            Tap card to focus map
-          </span>
+          <h1 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            Collection Points ({bins.length})
+          </h1>
+          <span className="text-[11px] text-zinc-500">15–30 pts / bottle</span>
         </div>
 
-        {sortedBins.map(({ bin, distanceMeters }) => {
-          const inGeofence =
-            distanceMeters !== null && distanceMeters <= bin.radiusMeters;
-          const isSelected = selectedBinId === bin.id;
+        <div className="space-y-2">
+          {sortedBins.map(({ bin, distanceMeters }) => {
+            const inGeofence =
+              distanceMeters !== null && distanceMeters <= bin.radiusMeters;
+            const isSelected = selectedBinId === bin.id;
 
-          return (
-            <article
-              key={bin.id}
-              onClick={() => setSelectedBinId(bin.id)}
-              className={`cursor-pointer rounded-2xl border p-4 transition ${
-                isSelected
-                  ? 'border-emerald-500/60 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
-                  : 'border-zinc-800 bg-zinc-900/70 hover:border-zinc-700'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] font-semibold text-zinc-300">
-                      {bin.id}
-                    </span>
-                    <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] tabular-nums text-zinc-400">
-                      {bin.radiusMeters}m zone
-                    </span>
+            return (
+              <article
+                key={bin.id}
+                onClick={() => setSelectedBinId(bin.id)}
+                className={`cursor-pointer rounded-xl border p-3.5 transition ${
+                  isSelected
+                    ? 'border-emerald-500/60 bg-zinc-900'
+                    : 'border-zinc-800 bg-zinc-900/40 hover:border-zinc-700'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h2 className="truncate text-sm font-medium text-white">
+                      {bin.name}
+                    </h2>
+                    <p className="mt-0.5 flex items-center gap-1 text-xs text-zinc-400">
+                      <MapPin className="h-3 w-3 shrink-0 text-zinc-500" />
+                      <span className="truncate">{bin.landmark}</span>
+                    </p>
                   </div>
 
-                  <h2 className="mt-2 text-base font-semibold text-white">
-                    {bin.name}
-                  </h2>
-                  <p className="mt-0.5 flex items-center gap-1 text-xs text-zinc-400">
-                    <MapPin className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                    <span className="truncate">{bin.landmark}</span>
-                  </p>
+                  {demoBypassGps ? (
+                    <span className="shrink-0 rounded border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 font-mono text-[10px] text-blue-300">
+                      {distanceMeters !== null
+                        ? formatDistanceMeters(distanceMeters)
+                        : 'Bypass'}
+                    </span>
+                  ) : distanceMeters !== null ? (
+                    <span
+                      className={`shrink-0 rounded border px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums ${
+                        inGeofence
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-400'
+                      }`}
+                    >
+                      {inGeofence
+                        ? `${formatDistanceMeters(distanceMeters)} · In zone`
+                        : formatDistanceMeters(distanceMeters)}
+                    </span>
+                  ) : (
+                    <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                      {bin.radiusMeters}m zone
+                    </span>
+                  )}
                 </div>
 
-                {/* Live distance or bypass badge */}
-                {demoBypassGps ? (
-                  <span className="shrink-0 rounded-full border border-blue-500/30 bg-blue-500/15 px-2.5 py-1 text-[11px] font-semibold text-blue-300">
-                    {distanceMeters !== null
-                      ? `${formatDistanceMeters(distanceMeters)} • Bypass`
-                      : 'Bypass Active'}
-                  </span>
-                ) : distanceMeters !== null ? (
-                  <span
-                    className={`shrink-0 rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums ${
-                      inGeofence
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        : 'border-zinc-700 bg-zinc-950 text-zinc-300'
-                    }`}
-                  >
-                    {formatDistanceMeters(distanceMeters)}
-                  </span>
-                ) : (
-                  <span className="shrink-0 rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-400">
-                    GPS pending
-                  </span>
-                )}
-              </div>
-
-              <div className="mt-4 flex items-center justify-between gap-3 border-t border-zinc-800/80 pt-3">
-                <span className="font-mono text-[11px] tabular-nums text-zinc-500">
-                  {bin.lat.toFixed(4)}, {bin.lng.toFixed(4)}
-                </span>
-
-                <Link
-                  href={`/scan?binId=${encodeURIComponent(bin.id)}`}
+                <div
+                  className="mt-3 flex items-center justify-between gap-2 border-t border-zinc-800/80 pt-2.5"
                   onClick={(e) => e.stopPropagation()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
                 >
-                  Recycle Here
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </div>
-            </article>
-          );
-        })}
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${bin.lat},${bin.lng}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200"
+                  >
+                    Directions
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+
+                  <Link
+                    href={`/scan?binId=${encodeURIComponent(bin.id)}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                  >
+                    Drop Off
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+              </article>
+            );
+          })}
+        </div>
       </section>
     </main>
   );

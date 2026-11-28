@@ -7,14 +7,16 @@ import {
   useMemo,
   useState,
 } from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import QRCode from 'qrcode';
 import {
+  ArrowLeft,
+  Check,
+  Copy,
   MapPin,
   Recycle,
   RefreshCw,
-  ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { ANTI_FRAUD_RULES, FUOYE_BINS } from '@/lib/catalog';
 import type { BinTokenPayload, HotspotBin } from '@/lib/types';
@@ -33,9 +35,9 @@ function BinDisplayContent() {
   );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [copiedToken, setCopiedToken] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Load dynamic bins from /api/bins on mount so newly pinned bins appear automatically
   useEffect(() => {
     let active = true;
     fetch('/api/bins', { cache: 'no-store' })
@@ -54,7 +56,7 @@ function BinDisplayContent() {
         );
       })
       .catch(() => {
-        // Keep seeded FUOYE_BINS fallback if network fails
+        // Keep seeded FUOYE_BINS fallback
       });
 
     return () => {
@@ -94,7 +96,6 @@ function BinDisplayContent() {
     void fetchLiveToken(selectedBinId);
   }, [fetchLiveToken, selectedBinId]);
 
-  // Fetch immediately on mount and whenever the selected bin changes
   useEffect(() => {
     let active = true;
     fetch(`/api/bin/token?binId=${encodeURIComponent(selectedBinId)}`, {
@@ -124,7 +125,6 @@ function BinDisplayContent() {
     };
   }, [selectedBinId]);
 
-  // Smooth 1-second countdown timer that triggers refresh right on window rollover
   useEffect(() => {
     const interval = setInterval(() => {
       setSecondsLeft((prev) => {
@@ -139,7 +139,7 @@ function BinDisplayContent() {
     return () => clearInterval(interval);
   }, [selectedBinId, fetchLiveToken]);
 
-  // Render high-contrast QR code encoding { binId, token }
+  // High-contrast QR with wide quiet zone (margin: 4) and L error correction so laptop/phone cameras read off screens easily
   useEffect(() => {
     if (!tokenData) {
       return;
@@ -152,11 +152,11 @@ function BinDisplayContent() {
     });
 
     QRCode.toDataURL(payload, {
-      width: 420,
-      margin: 2,
-      errorCorrectionLevel: 'M',
+      width: 440,
+      margin: 4,
+      errorCorrectionLevel: 'L',
       color: {
-        dark: '#09090b',
+        dark: '#000000',
         light: '#ffffff',
       },
     })
@@ -176,62 +176,63 @@ function BinDisplayContent() {
     };
   }, [tokenData]);
 
+  const handleCopyToken = async () => {
+    if (!tokenData?.token) return;
+    try {
+      await navigator.clipboard.writeText(tokenData.token);
+      setCopiedToken(true);
+      setTimeout(() => setCopiedToken(false), 1800);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
   const windowDuration =
     tokenData?.windowDurationSeconds ?? ANTI_FRAUD_RULES.QR_WINDOW_SECONDS;
   const progressPercent = Math.max(
     0,
     Math.min(100, (secondsLeft / windowDuration) * 100),
   );
-  const shortToken = tokenData?.token
-    ? `#${tokenData.token.slice(0, 8)}...`
-    : '#--------';
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col justify-between selection:bg-emerald-500/30">
-      {/* Subtle radial glow background */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -top-40 left-1/2 -translate-x-1/2 h-96 w-[44rem] rounded-full bg-emerald-500/10 blur-3xl" />
-        <div className="absolute bottom-0 right-0 h-80 w-96 rounded-full bg-sky-500/10 blur-3xl" />
-      </div>
-
-      {/* Top Kiosk Header */}
-      <header className="relative z-10 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur-md">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-4">
+    <div className="flex min-h-screen flex-col justify-between bg-zinc-950 text-zinc-100">
+      <header className="border-b border-zinc-800 bg-zinc-950">
+        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-4 px-5 py-3.5">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-sky-500 text-zinc-950 shadow-lg shadow-emerald-500/20">
-              <Recycle className="h-6 w-6 stroke-[2.4]" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-xl font-bold tracking-tight text-white">
-                  ReDoSw Smart Bin Kiosk
-                </h1>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-400">
-                  <span className="relative flex h-2 w-2">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
-                  </span>
-                  LIVE
-                </span>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              App
+            </Link>
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500 text-zinc-950">
+                <Recycle className="h-4 w-4 stroke-[2.5]" />
               </div>
-              <p className="text-xs text-zinc-400">
-                FUOYE Campus PET Recycling Network • Build54
-              </p>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="text-sm font-semibold text-white">
+                    ReDoSw Bin Kiosk
+                  </h1>
+                  <span className="inline-flex items-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    ACTIVE
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <label
-              htmlFor="bin-selector"
-              className="text-xs font-medium uppercase tracking-wider text-zinc-400"
-            >
-              Active Station
+          <div className="flex items-center gap-2">
+            <label htmlFor="bin-selector" className="text-xs text-zinc-400">
+              Station:
             </label>
             <select
               id="bin-selector"
               value={selectedBinId}
               onChange={(e) => setSelectedBinId(e.target.value)}
-              className="rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-sm font-medium text-zinc-100 shadow-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/25"
+              className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 outline-none focus:border-emerald-500"
             >
               {bins.map((bin) => (
                 <option key={bin.id} value={bin.id}>
@@ -243,100 +244,93 @@ function BinDisplayContent() {
         </div>
       </header>
 
-      {/* Center QR Display Stage */}
-      <main className="relative z-10 mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center px-6 py-8">
-        <div className="w-full max-w-xl rounded-3xl border border-zinc-800 bg-zinc-900/75 p-7 shadow-2xl shadow-black/60 backdrop-blur-xl sm:p-9">
-          {/* Station metadata */}
-          <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
+      <main className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center px-5 py-8">
+        <div className="w-full rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6 sm:p-8">
+          <div className="mb-5 flex items-start justify-between gap-3">
             <div>
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs font-semibold tracking-wide text-sky-300">
-                <Sparkles className="h-3.5 w-3.5" />
+              <span className="font-mono text-xs font-semibold text-emerald-400">
                 {selectedBin.id}
-              </div>
-              <h2 className="mt-2.5 text-2xl font-bold tracking-tight text-white sm:text-3xl">
+              </span>
+              <h2 className="mt-0.5 text-xl font-semibold text-white sm:text-2xl">
                 {selectedBin.name}
               </h2>
-              <p className="mt-1 flex items-center gap-1.5 text-sm text-zinc-400">
-                <MapPin className="h-4 w-4 shrink-0 text-emerald-400" />
-                {selectedBin.landmark} • {selectedBin.radiusMeters}m geofence
+              <p className="mt-1 flex items-center gap-1.5 text-xs text-zinc-400">
+                <MapPin className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                {selectedBin.landmark} ({selectedBin.radiusMeters}m zone)
               </p>
             </div>
 
             <button
               type="button"
               onClick={handleManualSync}
-              title="Force refresh token"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-800/80 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-white"
+              title="Refresh token"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-700 hover:text-white"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-emerald-400' : ''}`}
               />
-              Sync
+              Refresh
             </button>
           </div>
 
-          {/* Crisp White QR Card */}
-          <div className="flex flex-col items-center justify-center rounded-3xl bg-white p-6 shadow-inner sm:p-8">
+          <div className="flex flex-col items-center justify-center rounded-2xl bg-white p-5 sm:p-7">
             {qrDataUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={qrDataUrl}
-                alt={`Live ReDoSw QR code for ${selectedBin.id}`}
+                alt={`QR code for ${selectedBin.id}`}
                 className="h-64 w-64 select-none sm:h-72 sm:w-72"
               />
             ) : (
-              <div className="flex h-64 w-64 items-center justify-center rounded-2xl bg-zinc-100 text-sm font-medium text-zinc-500 sm:h-72 sm:w-72">
-                Generating live QR...
+              <div className="flex h-64 w-64 items-center justify-center bg-zinc-100 text-xs text-zinc-500 sm:h-72 sm:w-72">
+                Loading QR...
               </div>
             )}
           </div>
 
-          {/* Error banner if API unreachable */}
           {errorMsg && (
-            <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-center text-xs font-medium text-rose-300">
+            <div className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-center font-mono text-xs text-rose-300">
               {errorMsg}
             </div>
           )}
 
-          {/* Live 15s Countdown & Token Badge */}
-          <div className="mt-6 space-y-3">
-            <div className="flex items-center justify-between text-sm">
-              <div className="flex items-center gap-2 font-medium text-zinc-200">
+          <div className="mt-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
                 <span className="text-zinc-400">Rotates in</span>
-                <span className="inline-flex min-w-[2.5rem] items-center justify-center rounded-lg bg-emerald-500/15 px-2 py-0.5 font-mono text-base font-bold text-emerald-400">
+                <span className="font-mono text-sm font-bold tabular-nums text-emerald-400">
                   {secondsLeft}s
                 </span>
               </div>
 
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 font-mono text-xs font-semibold text-sky-300">
-                Session {shortToken}
-              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyToken()}
+                title="Copy 12-char token for manual fallback"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-xs text-zinc-200 transition hover:border-zinc-700 hover:text-white"
+              >
+                <span>Token: {tokenData?.token ?? '------------'}</span>
+                {copiedToken ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5 text-zinc-400" />
+                )}
+              </button>
             </div>
 
-            {/* Progress bar */}
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-400 transition-all duration-700 ease-linear"
+                className="h-full bg-emerald-500 transition-all duration-700 ease-linear"
                 style={{ width: `${progressPercent}%` }}
               />
             </div>
-
-            <p className="pt-1 text-center text-xs text-zinc-400">
-              Scan this live QR in the{' '}
-              <span className="font-semibold text-zinc-200">ReDoSw</span> app
-              after scanning your bottle barcode and snapping a bin drop-off
-              photo.
-            </p>
           </div>
         </div>
       </main>
 
-      {/* Anti-Spoofing Protocol Footer */}
-      <footer className="relative z-10 border-t border-zinc-800/80 bg-zinc-950/80 py-4 text-center backdrop-blur-md">
-        <div className="mx-auto flex max-w-4xl items-center justify-center gap-2 px-6 text-xs text-zinc-400">
-          <ShieldCheck className="h-4 w-4 text-emerald-400" />
-          <span>Single-use TOTP session • Screenshots expire in 15s</span>
-        </div>
+      <footer className="border-t border-zinc-800 py-3.5 text-center text-xs text-zinc-500">
+        Single-use 15-second TOTP session • Each QR scan is valid for one bottle
+        drop-off
       </footer>
     </div>
   );
@@ -346,8 +340,8 @@ export default function BinDisplayPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-sm text-zinc-400">
-          Loading ReDoSw Smart Bin Kiosk...
+        <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-xs text-zinc-400">
+          Loading kiosk...
         </div>
       }
     >

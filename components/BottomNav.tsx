@@ -5,8 +5,8 @@ import { usePathname } from 'next/navigation';
 import { MapPin, ScanLine, Wallet } from 'lucide-react';
 
 const NAV_ITEMS = [
-  { href: '/', label: 'Hotspots', icon: MapPin },
-  { href: '/scan', label: 'Recycle', icon: ScanLine },
+  { href: '/', label: 'Bins', icon: MapPin },
+  { href: '/scan', label: 'Scan', icon: ScanLine },
   { href: '/wallet', label: 'Wallet', icon: Wallet },
 ] as const;
 
@@ -20,9 +20,9 @@ export function BottomNav() {
   return (
     <nav
       aria-label="Primary navigation"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-800/90 bg-zinc-950/90 backdrop-blur-xl"
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-800 bg-zinc-950/95 backdrop-blur-md"
     >
-      <div className="mx-auto grid max-w-md grid-cols-3 px-2 py-1.5">
+      <div className="mx-auto grid max-w-md grid-cols-3 px-2 py-1">
         {NAV_ITEMS.map((item) => {
           const isActive =
             item.href === '/'
@@ -34,20 +34,13 @@ export function BottomNav() {
             <Link
               key={item.href}
               href={item.href}
-              className={`relative flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-xs font-medium transition ${
+              className={`flex flex-col items-center justify-center gap-1 rounded-lg py-2 text-[11px] font-medium transition ${
                 isActive
                   ? 'text-emerald-400'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  : 'text-zinc-500 hover:text-zinc-200'
               }`}
             >
-              {isActive && (
-                <span className="absolute top-0.5 h-0.5 w-8 rounded-full bg-emerald-400" />
-              )}
-              <Icon
-                className={`h-5 w-5 ${
-                  isActive ? 'stroke-[2.3]' : 'stroke-[1.8]'
-                }`}
-              />
+              <Icon className="h-4 w-4" />
               <span>{item.label}</span>
             </Link>
           );
