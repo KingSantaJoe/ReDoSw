@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   ArrowRight,
   Compass,
+  Crosshair,
   Leaf,
   MapPin,
   Navigation,
@@ -23,9 +25,20 @@ import {
 import { ANTI_FRAUD_RULES, FUOYE_BINS } from '@/lib/catalog';
 import type { HotspotBin, WalletSummary } from '@/lib/types';
 
+const HotspotMap = dynamic(
+  () => import('@/components/HotspotMap').then((mod) => mod.HotspotMap),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-64 w-full animate-pulse rounded-3xl border border-zinc-800 bg-zinc-900/70" />
+    ),
+  },
+);
+
 export default function HomePage() {
   const [wallet, setWallet] = useState<WalletSummary | null>(null);
   const [bins, setBins] = useState<HotspotBin[]>(FUOYE_BINS);
+  const [selectedBinId, setSelectedBinId] = useState<string | null>(null);
   const [demoBypassGps, setDemoBypassGps] = useDemoBypassGps();
   const [coords, setCoords] = useState<{
     lat: number;
@@ -33,6 +46,7 @@ export default function HomePage() {
     accuracy: number;
   } | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
+  const [isLocating, setIsLocating] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
@@ -64,11 +78,7 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    if (
-      demoBypassGps ||
-      typeof navigator === 'undefined' ||
-      !navigator.geolocation
-    ) {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
       return;
     }
 
@@ -94,18 +104,41 @@ export default function HomePage() {
     return () => {
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [demoBypassGps]);
+  }, []);
+
+  const handleRequestGpsNow = useCallback(() => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsError('Geolocation unsupported');
+      return;
+    }
+    setIsLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setCoords({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Math.round(pos.coords.accuracy),
+        });
+        setGpsError(null);
+        setIsLocating(false);
+      },
+      (err) => {
+        setGpsError(err.message || 'Permission denied');
+        setIsLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
+    );
+  }, []);
 
   const sortedBins = useMemo(() => {
     const withDistance = bins.map((bin) => {
-      const distanceMeters =
-        !demoBypassGps && coords
-          ? clientHaversineMeters(coords.lat, coords.lng, bin.lat, bin.lng)
-          : null;
+      const distanceMeters = coords
+        ? clientHaversineMeters(coords.lat, coords.lng, bin.lat, bin.lng)
+        : null;
       return { bin, distanceMeters };
     });
 
-    if (!demoBypassGps && coords) {
+    if (coords) {
       withDistance.sort((a, b) => {
         if (a.distanceMeters === null) return 1;
         if (b.distanceMeters === null) return -1;
@@ -114,7 +147,7 @@ export default function HomePage() {
     }
 
     return withDistance;
-  }, [bins, coords, demoBypassGps]);
+  }, [bins, coords]);
 
   const points = wallet?.points ?? 80;
   const totalGrams = wallet?.totalGramsDiverted ?? 0;
@@ -212,8 +245,19 @@ export default function HomePage() {
         </div>
       </section>
 
+      {/* Interactive Dark-Mode Hotspot Map (between Hero Stats and Hotspot List) */}
+      <section className="mb-4">
+        <HotspotMap
+          bins={bins}
+          userLocation={coords}
+          selectedBinId={selectedBinId}
+          onSelectBin={setSelectedBinId}
+          heightClass="h-64"
+        />
+      </section>
+
       {/* GPS Status & Demo Toggle Bar */}
-      <section className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 px-3.5 py-2.5">
+      <section className="mb-5 flex items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/70 px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           {demoBypassGps ? (
             <ShieldCheck className="h-4 w-4 shrink-0 text-blue-400" />
@@ -231,32 +275,48 @@ export default function HomePage() {
                 : coords
                   ? `GPS Locked (±${coords.accuracy}m)`
                   : gpsError
-                    ? 'GPS Unavailable'
+                    ? 'GPS Permission Needed'
                     : 'Acquiring GPS signal...'}
             </p>
             <p className="truncate text-[11px] text-zinc-400">
               {demoBypassGps
-                ? 'Geofence override enabled for stage demo'
+                ? 'Geofence override on • real GPS still shown'
                 : coords
-                  ? 'Bins sorted by proximity'
-                  : 'Allow location or enable stage bypass'}
+                  ? 'Sorted by live distance'
+                  : 'Tap Locate or enable stage bypass'}
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          role="switch"
-          aria-checked={demoBypassGps}
-          onClick={() => setDemoBypassGps(!demoBypassGps)}
-          className={`shrink-0 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition ${
-            demoBypassGps
-              ? 'border-blue-500/50 bg-blue-500/20 text-blue-300'
-              : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-600'
-          }`}
-        >
-          {demoBypassGps ? 'Bypass: ON' : 'Demo GPS Bypass'}
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!coords && (
+            <button
+              type="button"
+              onClick={handleRequestGpsNow}
+              disabled={isLocating}
+              className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+            >
+              <Crosshair
+                className={`h-3 w-3 ${isLocating ? 'animate-spin' : ''}`}
+              />
+              Locate
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={demoBypassGps}
+            onClick={() => setDemoBypassGps(!demoBypassGps)}
+            className={`rounded-full border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+              demoBypassGps
+                ? 'border-blue-500/50 bg-blue-500/20 text-blue-300'
+                : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-600'
+            }`}
+          >
+            {demoBypassGps ? 'Bypass: ON' : 'Demo Bypass'}
+          </button>
+        </div>
       </section>
 
       {/* Active Hotspot Bins List */}
@@ -270,18 +330,24 @@ export default function HomePage() {
           </div>
           <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400">
             <Sparkles className="h-3 w-3 text-emerald-400" />
-            15–25 pts / bottle
+            Tap card to focus map
           </span>
         </div>
 
         {sortedBins.map(({ bin, distanceMeters }) => {
           const inGeofence =
             distanceMeters !== null && distanceMeters <= bin.radiusMeters;
+          const isSelected = selectedBinId === bin.id;
 
           return (
             <article
               key={bin.id}
-              className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4 transition hover:border-zinc-700"
+              onClick={() => setSelectedBinId(bin.id)}
+              className={`cursor-pointer rounded-2xl border p-4 transition ${
+                isSelected
+                  ? 'border-emerald-500/60 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
+                  : 'border-zinc-800 bg-zinc-900/70 hover:border-zinc-700'
+              }`}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -306,7 +372,9 @@ export default function HomePage() {
                 {/* Live distance or bypass badge */}
                 {demoBypassGps ? (
                   <span className="shrink-0 rounded-full border border-blue-500/30 bg-blue-500/15 px-2.5 py-1 text-[11px] font-semibold text-blue-300">
-                    Bypass Active
+                    {distanceMeters !== null
+                      ? `${formatDistanceMeters(distanceMeters)} • Bypass`
+                      : 'Bypass Active'}
                   </span>
                 ) : distanceMeters !== null ? (
                   <span
@@ -332,6 +400,7 @@ export default function HomePage() {
 
                 <Link
                   href={`/scan?binId=${encodeURIComponent(bin.id)}`}
+                  onClick={(e) => e.stopPropagation()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
                 >
                   Recycle Here

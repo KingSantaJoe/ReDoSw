@@ -31,25 +31,10 @@ function normalizeBase64Image(
   return cleanedData ? { data: cleanedData, mimeType: mime } : null;
 }
 
-function extractVisionJson(rawText: string): VisionCheckResult | null {
-  let cleaned = rawText.trim();
-
-  // Strip markdown code fences if the model wraps JSON in ```json ... ```
-  cleaned = cleaned
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-
-  const firstBrace = cleaned.indexOf('{');
-  const lastBrace = cleaned.lastIndexOf('}');
-  if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
-    return null;
-  }
-
-  const jsonSlice = cleaned.slice(firstBrace, lastBrace + 1);
+function parseCandidateJsonObject(candidate: string): VisionCheckResult | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(jsonSlice);
+    parsed = JSON.parse(candidate);
   } catch {
     return null;
   }
@@ -79,6 +64,52 @@ function extractVisionJson(rawText: string): VisionCheckResult | null {
   };
 }
 
+function extractVisionJson(rawText: string): VisionCheckResult | null {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  // Try direct slice from first '{' to last '}'
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const direct = parseCandidateJsonObject(
+      cleaned.slice(firstBrace, lastBrace + 1),
+    );
+    if (direct) return direct;
+
+    // Scan from the last '{' backwards in case earlier text contained braces
+    let cursor = cleaned.lastIndexOf('{', lastBrace);
+    while (cursor !== -1) {
+      const attempt = parseCandidateJsonObject(
+        cleaned.slice(cursor, lastBrace + 1),
+      );
+      if (attempt) return attempt;
+      cursor = cursor > 0 ? cleaned.lastIndexOf('{', cursor - 1) : -1;
+    }
+  }
+
+  return null;
+}
+
+function resolveModelCandidates(): string[] {
+  const configured = process.env.GEMMA_MODEL?.trim() || 'gemma-4-26b-a4b-it';
+  // gemma-4-27b-it was a preview placeholder; live Google AI Studio Gemma 4 ID is gemma-4-26b-a4b-it,
+  // with fast high-availability fallbacks if Gemma 4 experiences temporary 503 demand spikes on stage.
+  const normalizedPrimary =
+    configured === 'gemma-4-27b-it' ? 'gemma-4-26b-a4b-it' : configured;
+
+  const candidates = [
+    normalizedPrimary,
+    'gemma-4-26b-a4b-it',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+  ];
+  return Array.from(new Set(candidates));
+}
+
 export async function verifyDropoffImage(
   imageBase64: string,
   mimeType: string,
@@ -101,11 +132,6 @@ export async function verifyDropoffImage(
     };
   }
 
-  const model = process.env.GEMMA_MODEL?.trim() || 'gemma-4-27b-it';
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model,
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
   const expectedContext = expectedBottleBrand
     ? `Expected bottle scanned by barcode: "${expectedBottleBrand}".`
     : 'Expected bottle: PET plastic beverage or water bottle.';
@@ -123,81 +149,98 @@ export async function verifyDropoffImage(
     'confidence must be a decimal between 0.0 and 1.0.',
   ].join('\n');
 
-  try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      signal: AbortSignal.timeout(25000),
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: prompt },
-              {
-                inline_data: {
-                  mime_type: normalizedImage.mimeType,
-                  data: normalizedImage.data,
-                },
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.1,
-          maxOutputTokens: 300,
+  const modelsToTry = resolveModelCandidates();
+  let lastError = 'Vision audit service unavailable.';
+
+  for (const model of modelsToTry) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
         },
-      }),
-    });
+        signal: AbortSignal.timeout(18000),
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: prompt },
+                {
+                  inline_data: {
+                    mime_type: normalizedImage.mimeType,
+                    data: normalizedImage.data,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.1,
+            // Gemma 4 emits internal `thought: true` parts that count toward maxOutputTokens
+            maxOutputTokens: 1536,
+          },
+        }),
+      });
 
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      return {
-        ok: false,
-        error: `Gemma API returned HTTP ${response.status}${
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        lastError = `Model ${model} returned HTTP ${response.status}${
           errText ? `: ${errText.slice(0, 200)}` : ''
-        }`,
+        }`;
+        // Retry next fallback model if model is not found (404) or temporarily overloaded (429/503)
+        if (
+          response.status === 404 ||
+          response.status === 429 ||
+          response.status === 503
+        ) {
+          continue;
+        }
+        return { ok: false, error: lastError };
+      }
+
+      const payload = (await response.json()) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{ text?: string; thought?: boolean }>;
+          };
+        }>;
       };
-    }
 
-    const payload = (await response.json()) as {
-      candidates?: Array<{
-        content?: {
-          parts?: Array<{ text?: string }>;
-        };
-      }>;
-    };
-
-    const rawText =
-      payload.candidates?.[0]?.content?.parts
-        ?.map((part) => part.text ?? '')
+      const parts = payload.candidates?.[0]?.content?.parts ?? [];
+      // Exclude Gemma 4 internal thinking parts (`thought: true`) so only the JSON answer is parsed
+      const answerParts = parts.filter((part) => !part.thought);
+      const rawText = (answerParts.length > 0 ? answerParts : parts)
+        .map((part) => part.text ?? '')
         .join('\n')
-        .trim() ?? '';
+        .trim();
 
-    if (!rawText) {
-      return {
-        ok: false,
-        error: 'Gemma API returned an empty response.',
-      };
+      if (!rawText) {
+        lastError = `Model ${model} returned an empty response.`;
+        continue;
+      }
+
+      const parsed = extractVisionJson(rawText);
+      if (!parsed) {
+        return {
+          ok: false,
+          error: `Unable to parse vision audit JSON: ${rawText.slice(0, 160)}`,
+        };
+      }
+
+      return { ok: true, result: parsed };
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unknown network error calling vision API.';
+      lastError = `Vision verification request failed (${model}): ${message}`;
     }
-
-    const parsed = extractVisionJson(rawText);
-    if (!parsed) {
-      return {
-        ok: false,
-        error: `Unable to parse Gemma audit JSON from response: ${rawText.slice(0, 160)}`,
-      };
-    }
-
-    return { ok: true, result: parsed };
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Unknown network error calling Gemma API.';
-    return {
-      ok: false,
-      error: `Vision verification request failed: ${message}`,
-    };
   }
+
+  return { ok: false, error: lastError };
 }

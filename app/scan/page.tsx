@@ -36,10 +36,12 @@ import type {
 
 type ScanStep = 1 | 2 | 3 | 4;
 
-// Order SKUs with Coca-Cola Original 50cl (5449000297280) first
-const ORDERED_SKUS: BottleSKU[] = [
+// Featured campus SKUs with Coca-Cola Original 50cl (5449000297280) first
+const FEATURED_SKUS: BottleSKU[] = [
   BOTTLE_SKUS['5449000297280'],
-  ...Object.values(BOTTLE_SKUS).filter((s) => s.barcode !== '5449000297280'),
+  BOTTLE_SKUS['5449000000996'],
+  BOTTLE_SKUS['6151100040119'],
+  BOTTLE_SKUS['6154000002107'],
 ];
 
 function ScanFlowContent() {
@@ -148,10 +150,11 @@ function ScanFlowContent() {
   }, [step, cooldownLeft]);
 
   const lockSkuAndAdvance = useCallback((barcodeInput: string) => {
-    const sku = getSkuByBarcode(barcodeInput);
+    const cleaned = barcodeInput.trim();
+    const sku = getSkuByBarcode(cleaned);
     if (!sku) {
       setStepError(
-        `Barcode "${barcodeInput.trim() || 'empty'}" is not in the supported PET catalog.`,
+        `Camera read "${cleaned || 'empty'}" — not a valid EAN-13 / UPC-A PET barcode.`,
       );
       return;
     }
@@ -417,10 +420,14 @@ function ScanFlowContent() {
                   Bottle SKU Verified
                 </p>
                 <p className="truncate text-xs font-semibold text-white">
-                  {selectedSku.brand} • {selectedSku.weightGrams}g PET •{' '}
+                  {selectedSku.brand} • {selectedSku.volumeMl}ml •{' '}
+                  {selectedSku.weightGrams}g PET •{' '}
                   <span className="font-mono text-emerald-300">
                     +{selectedSku.points} pts
                   </span>
+                </p>
+                <p className="mt-0.5 truncate font-mono text-[10px] tabular-nums text-emerald-200/80">
+                  Barcode read: {selectedSku.barcode}
                 </p>
               </div>
               <button
@@ -488,10 +495,10 @@ function ScanFlowContent() {
             onDecode={lockSkuAndAdvance}
           />
 
-          {/* Manual Fallback & One-Tap SKU Pills */}
+          {/* Manual EAN/UPC Entry & Common Campus SKUs */}
           <div className="space-y-3 border-t border-zinc-800 pt-3">
             <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-              Quick Demo &amp; Manual Fallback
+              Manual GS1 Barcode or Torn-Label Select
             </p>
 
             <div className="flex gap-2">
@@ -500,7 +507,7 @@ function ScanFlowContent() {
                 inputMode="numeric"
                 value={manualBarcode}
                 onChange={(e) => setManualBarcode(e.target.value)}
-                placeholder="Enter EAN-13 barcode..."
+                placeholder="12 or 13-digit EAN-13 / UPC-A barcode..."
                 className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder-zinc-500 outline-none focus:border-blue-500"
               />
               <button
@@ -513,7 +520,7 @@ function ScanFlowContent() {
             </div>
 
             <div className="grid grid-cols-1 gap-2">
-              {ORDERED_SKUS.map((sku) => (
+              {FEATURED_SKUS.map((sku) => (
                 <button
                   key={sku.barcode}
                   type="button"
@@ -620,32 +627,44 @@ function ScanFlowContent() {
           </div>
 
           {!photoPayload ? (
-            <label className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-zinc-700 bg-zinc-950/80 px-5 py-10 text-center transition hover:border-emerald-500/60 hover:bg-zinc-950">
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
-                {isCompressing ? (
-                  <Loader2 className="h-7 w-7 animate-spin" />
-                ) : (
-                  <Camera className="h-7 w-7" />
-                )}
-              </div>
-              <div>
-                <p className="text-sm font-semibold text-white">
-                  {isCompressing
-                    ? 'Compressing photo...'
-                    : 'Tap to Capture Drop-Off Photo'}
-                </p>
-                <p className="mt-1 text-xs text-zinc-400">
-                  Opens rear camera &amp; compresses to ~100–200KB
-                </p>
-              </div>
-              <input
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handlePhotoChange}
-                className="sr-only"
-              />
-            </label>
+            <div className="space-y-2.5">
+              <label className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-zinc-700 bg-zinc-950/80 px-5 py-9 text-center transition hover:border-emerald-500/60 hover:bg-zinc-950">
+                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
+                  {isCompressing ? (
+                    <Loader2 className="h-7 w-7 animate-spin" />
+                  ) : (
+                    <Camera className="h-7 w-7" />
+                  )}
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-white">
+                    {isCompressing
+                      ? 'Compressing photo...'
+                      : 'Tap to Capture Drop-Off Photo'}
+                  </p>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    Opens rear camera &amp; compresses to ~100–200KB
+                  </p>
+                </div>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handlePhotoChange}
+                  className="sr-only"
+                />
+              </label>
+
+              <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 py-2.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white">
+                <span>Or choose photo from device / laptop</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handlePhotoChange}
+                  className="sr-only"
+                />
+              </label>
+            </div>
           ) : (
             <div className="space-y-3">
               <div className="relative overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950">

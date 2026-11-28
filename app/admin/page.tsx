@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   Crosshair,
@@ -20,8 +21,19 @@ import type { HotspotBin, WalletSummary } from '@/lib/types';
 const SEED_BIN_IDS = new Set(FUOYE_BINS.map((b) => b.id));
 const RADIUS_OPTIONS = [30, 60, 100] as const;
 
+const HotspotMap = dynamic(
+  () => import('@/components/HotspotMap').then((mod) => mod.HotspotMap),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-64 w-full animate-pulse rounded-3xl border border-zinc-800 bg-zinc-900/70" />
+    ),
+  },
+);
+
 export default function AdminPage() {
   const [bins, setBins] = useState<HotspotBin[]>(FUOYE_BINS);
+  const [selectedBinId, setSelectedBinId] = useState<string | null>(null);
   const [isLoadingBins, setIsLoadingBins] = useState<boolean>(false);
 
   // Pin form state
@@ -31,6 +43,10 @@ export default function AdminPage() {
   const [lng, setLng] = useState<string>('');
   const [radiusMeters, setRadiusMeters] = useState<number>(60);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  const [adminUserLocation, setAdminUserLocation] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -97,6 +113,11 @@ export default function AdminPage() {
       (position) => {
         setLat(position.coords.latitude.toFixed(6));
         setLng(position.coords.longitude.toFixed(6));
+        setAdminUserLocation({
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+        });
+        setSelectedBinId(null);
         setGpsAccuracy(Math.round(position.coords.accuracy));
         setIsLocating(false);
       },
@@ -158,8 +179,12 @@ export default function AdminPage() {
       }
 
       setBins((prev) => [...prev, data.bin as HotspotBin]);
+      setSelectedBinId(data.bin.id);
       setName('');
       setLandmark('');
+      setLat('');
+      setLng('');
+      setGpsAccuracy(null);
       setFeedback({
         type: 'success',
         text: `Pinned ${data.bin.id} (${data.bin.name}) with ${data.bin.radiusMeters}m geofence.`,
@@ -226,6 +251,22 @@ export default function AdminPage() {
     }
   };
 
+  const draftPin = useMemo(() => {
+    const parsedLat = Number.parseFloat(lat);
+    const parsedLng = Number.parseFloat(lng);
+    if (
+      !Number.isFinite(parsedLat) ||
+      !Number.isFinite(parsedLng) ||
+      parsedLat < -90 ||
+      parsedLat > 90 ||
+      parsedLng < -180 ||
+      parsedLng > 180
+    ) {
+      return null;
+    }
+    return { lat: parsedLat, lng: parsedLng, radiusMeters };
+  }, [lat, lng, radiusMeters]);
+
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 selection:bg-emerald-500/30">
       {/* Background Glow */}
@@ -291,8 +332,44 @@ export default function AdminPage() {
         )}
 
         <div className="grid gap-6 lg:grid-cols-12">
-          {/* Left Column: Pin New Bin Form + Stage Quick Controls */}
+          {/* Left Column: Map Tap-to-Pin + Pin New Bin Form + Stage Quick Controls */}
           <div className="space-y-6 lg:col-span-5">
+            {/* Interactive Tap-to-Pin Map */}
+            <section className="rounded-3xl border border-zinc-800 bg-zinc-900/75 p-4 shadow-xl backdrop-blur-xl">
+              <div className="mb-3 flex items-center justify-between gap-2 px-1">
+                <div>
+                  <h2 className="text-sm font-bold text-white">
+                    Tap Map to Drop or Fine-Tune Pin
+                  </h2>
+                  <p className="text-[11px] text-zinc-400">
+                    {draftPin
+                      ? `Previewing ${draftPin.radiusMeters}m geofence at ${draftPin.lat.toFixed(4)}, ${draftPin.lng.toFixed(4)}`
+                      : 'Tap anywhere on the map or use GPS below'}
+                  </p>
+                </div>
+                {draftPin && (
+                  <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                    Draft Pin
+                  </span>
+                )}
+              </div>
+
+              <HotspotMap
+                bins={bins}
+                userLocation={adminUserLocation}
+                selectedBinId={selectedBinId}
+                onSelectBin={setSelectedBinId}
+                draftPin={draftPin}
+                onMapClick={(clickedLat, clickedLng) => {
+                  setLat(clickedLat.toFixed(6));
+                  setLng(clickedLng.toFixed(6));
+                  setGpsAccuracy(null);
+                  setSelectedBinId(null);
+                }}
+                heightClass="h-64"
+              />
+            </section>
+
             {/* Pin New Bin Card */}
             <section className="rounded-3xl border border-zinc-800 bg-zinc-900/75 p-6 shadow-xl backdrop-blur-xl">
               <div className="mb-5 flex items-center justify-between gap-3">
@@ -506,10 +583,16 @@ export default function AdminPage() {
             <div className="space-y-3">
               {bins.map((bin) => {
                 const isSeed = SEED_BIN_IDS.has(bin.id);
+                const isSelected = selectedBinId === bin.id;
                 return (
                   <div
                     key={bin.id}
-                    className="flex flex-col justify-between gap-4 rounded-2xl border border-zinc-800 bg-zinc-950/70 p-4 transition hover:border-zinc-700 sm:flex-row sm:items-center"
+                    onClick={() => setSelectedBinId(bin.id)}
+                    className={`flex cursor-pointer flex-col justify-between gap-4 rounded-2xl border p-4 transition sm:flex-row sm:items-center ${
+                      isSelected
+                        ? 'border-emerald-500/60 bg-emerald-500/10'
+                        : 'border-zinc-800 bg-zinc-950/70 hover:border-zinc-700'
+                    }`}
                   >
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -539,7 +622,10 @@ export default function AdminPage() {
                       </p>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div
+                      className="flex shrink-0 items-center gap-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <Link
                         href={`/bin-display?binId=${encodeURIComponent(bin.id)}`}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
