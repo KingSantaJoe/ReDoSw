@@ -17,107 +17,52 @@ interface CameraScannerProps {
   onDecode: (decodedText: string) => void;
 }
 
-/* ---------- Minimal typings for the native Shape Detection API ---------- */
-interface DetectedBarcodeLike {
+interface DetectedBarcodeResult {
   rawValue: string;
   format: string;
 }
-interface BarcodeDetectorLike {
-  detect(source: CanvasImageSource): Promise<DetectedBarcodeLike[]>;
+
+interface BarcodeDetectorInstance {
+  detect(source: ImageBitmapSource): Promise<DetectedBarcodeResult[]>;
 }
-interface BarcodeDetectorCtor {
-  new (opts?: { formats: string[] }): BarcodeDetectorLike;
+
+interface NativeBarcodeDetectorCtor {
+  new (options?: { formats?: string[] }): BarcodeDetectorInstance;
   getSupportedFormats?: () => Promise<string[]>;
 }
 
-type ZxingDecodeFn = (canvas: HTMLCanvasElement) => string | null;
+const DETECT_INTERVAL_MS = 160;
+const MAX_LIVE_CANVAS_SIDE = 1024;
+const MAX_PHOTO_CANVAS_SIDE = 1400;
 
-const SCAN_INTERVAL_MS = 120;
-const BARCODE_CONFIRM_WINDOW_MS = 1500;
-const MAX_FRAME_WIDTH = 1280;
+let wasmOverridesConfigured = false;
 
 function formatExactError(err: unknown): string {
   if (err instanceof Error) {
     const name = err.name || 'Error';
-    const message = err.message || 'Unknown failure';
-    return message.startsWith(name) ? message : `${name}: ${message}`;
+    const msg = err.message || 'Unknown camera failure';
+    return msg.startsWith(name) ? msg : `${name}: ${msg}`;
   }
-  if (typeof err === 'string' && err.trim()) return err.trim();
+  if (typeof err === 'string' && err.trim()) {
+    return err.trim();
+  }
   return 'CameraError: Unknown failure opening video stream';
 }
 
-/** Native BarcodeDetector (Android Chrome, some desktop Chromium). Returns null if unsupported. */
-async function createNativeDetector(
-  mode: 'barcode' | 'qr',
-): Promise<BarcodeDetectorLike | null> {
-  if (typeof window === 'undefined') return null;
-  const Ctor = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor })
-    .BarcodeDetector;
-  if (!Ctor) return null;
-
-  const wanted = mode === 'qr' ? ['qr_code'] : ['ean_13', 'upc_a'];
-  try {
-    const supported = Ctor.getSupportedFormats
-      ? await Ctor.getSupportedFormats()
-      : wanted;
-    const formats = wanted.filter((f) => supported.includes(f));
-    if (formats.length === 0) return null;
-    return new Ctor({ formats });
-  } catch {
-    return null;
-  }
-}
-
-/** ZXing fallback decoder working on grayscale canvas pixels (TRY_HARDER enabled). */
-async function createZxingDecoder(
-  mode: 'barcode' | 'qr',
-): Promise<ZxingDecodeFn> {
-  const zx = await import('@zxing/library');
-  const reader = new zx.MultiFormatReader();
-  const hints = new Map<number, unknown>();
-  hints.set(
-    zx.DecodeHintType.POSSIBLE_FORMATS,
-    mode === 'qr'
-      ? [zx.BarcodeFormat.QR_CODE]
-      : [zx.BarcodeFormat.EAN_13, zx.BarcodeFormat.UPC_A],
-  );
-  hints.set(zx.DecodeHintType.TRY_HARDER, true);
-  reader.setHints(hints as Map<never, unknown>);
-
-  return (canvas: HTMLCanvasElement) => {
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return null;
-    const { width, height } = canvas;
-    const rgba = ctx.getImageData(0, 0, width, height).data;
-    const luminance = new Uint8ClampedArray(width * height);
-    for (let i = 0, p = 0; i < rgba.length; i += 4, p++) {
-      luminance[p] = (rgba[i] * 299 + rgba[i + 1] * 587 + rgba[i + 2] * 114) / 1000;
-    }
-    try {
-      const source = new zx.RGBLuminanceSource(luminance, width, height);
-      const bitmap = new zx.BinaryBitmap(new zx.HybridBinarizer(source));
-      const result = reader.decodeWithState(bitmap);
-      return result.getText();
-    } catch {
-      return null;
-    } finally {
-      reader.reset();
-    }
-  };
-}
-
-function drawToCanvas(
+function drawFrameToCanvas(
   source: HTMLVideoElement | HTMLImageElement,
   canvas: HTMLCanvasElement,
   srcWidth: number,
   srcHeight: number,
+  maxSide: number,
   rotate90 = false,
-) {
-  const scale = Math.min(1, MAX_FRAME_WIDTH / Math.max(srcWidth, srcHeight));
+): boolean {
+  if (srcWidth <= 0 || srcHeight <= 0) return false;
+  const scale = Math.min(1, maxSide / Math.max(srcWidth, srcHeight));
   const w = Math.max(1, Math.round(srcWidth * scale));
   const h = Math.max(1, Math.round(srcHeight * scale));
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return;
+  if (!ctx) return false;
 
   if (rotate90) {
     canvas.width = h;
@@ -132,14 +77,90 @@ function drawToCanvas(
     canvas.height = h;
     ctx.drawImage(source, 0, 0, w, h);
   }
+  return true;
+}
+
+async function waitForVideoReady(video: HTMLVideoElement): Promise<void> {
+  if (video.readyState >= 2 && video.videoWidth > 0) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.removeEventListener('loadedmetadata', check);
+      video.removeEventListener('loadeddata', check);
+      video.removeEventListener('playing', check);
+      resolve();
+    };
+    const check = () => {
+      if (video.readyState >= 2 && video.videoWidth > 0) {
+        finish();
+      }
+    };
+    const timer = setTimeout(finish, 4000);
+    video.addEventListener('loadedmetadata', check);
+    video.addEventListener('loadeddata', check);
+    video.addEventListener('playing', check);
+  });
+}
+
+async function createDetectors(mode: 'barcode' | 'qr'): Promise<{
+  native: BarcodeDetectorInstance | null;
+  wasm: BarcodeDetectorInstance;
+  label: string;
+}> {
+  const wantedFormats = mode === 'qr' ? ['qr_code'] : ['ean_13', 'upc_a'];
+
+  let native: BarcodeDetectorInstance | null = null;
+  if (typeof window !== 'undefined') {
+    const NativeDetector = (
+      window as unknown as { BarcodeDetector?: NativeBarcodeDetectorCtor }
+    ).BarcodeDetector;
+
+    if (NativeDetector) {
+      try {
+        const supported = NativeDetector.getSupportedFormats
+          ? await NativeDetector.getSupportedFormats()
+          : wantedFormats;
+        if (wantedFormats.every((fmt) => supported.includes(fmt))) {
+          native = new NativeDetector({ formats: wantedFormats });
+        }
+      } catch {
+        native = null;
+      }
+    }
+  }
+
+  const ponyfill = await import('barcode-detector/ponyfill');
+  if (!wasmOverridesConfigured) {
+    ponyfill.setZXingModuleOverrides({
+      locateFile: (path: string, prefix: string) =>
+        path.endsWith('.wasm') ? '/wasm/zxing_reader.wasm' : prefix + path,
+    });
+    wasmOverridesConfigured = true;
+  }
+
+  const wasm = new ponyfill.BarcodeDetector({
+    formats: wantedFormats as ('qr_code' | 'ean_13' | 'upc_a')[],
+  });
+
+  return {
+    native,
+    wasm,
+    label: native ? 'Native+WASM' : 'WASM',
+  };
 }
 
 export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const loopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const runIdRef = useRef<number>(0);
+  const userStoppedRef = useRef<boolean>(false);
 
   const onDecodeRef = useRef(onDecode);
   useEffect(() => {
@@ -149,22 +170,19 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
   const [isSecure, setIsSecure] = useState<boolean | null>(null);
   const [permissionState, setPermissionState] = useState<string>('checking');
   const [engine, setEngine] = useState<string>('—');
-  const [facingMode, setFacingMode] = useState<'environment' | 'user'>(
-    'environment',
-  );
+  const [streamRes, setStreamRes] = useState<string>('');
+  const [useFront, setUseFront] = useState<boolean>(false);
   const [cameraStatus, setCameraStatus] = useState<
     'idle' | 'starting' | 'live' | 'error'
   >('idle');
   const [cameraError, setCameraError] = useState<string | null>(null);
-  const [pendingRead, setPendingRead] = useState<string | null>(null);
   const [isScanningFile, setIsScanningFile] = useState<boolean>(false);
 
-  /* ---------- Hard stop: we own the <video>, so no library onabort crashes ---------- */
   const stopCamera = useCallback(() => {
     runIdRef.current += 1;
-    if (loopTimerRef.current) {
-      clearTimeout(loopTimerRef.current);
-      loopTimerRef.current = null;
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
     }
     const stream = streamRef.current;
     streamRef.current = null;
@@ -176,13 +194,12 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
       try {
         video.pause();
       } catch {
-        // ignore
+        // Ignore pause error
       }
       video.srcObject = null;
     }
   }, []);
 
-  // Secure context + permission probe
   useEffect(() => {
     let mounted = true;
     Promise.resolve().then(async () => {
@@ -205,7 +222,7 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
           return;
         }
       } catch {
-        // Safari/Firefox may not support 'camera' permission query
+        // Safari/Firefox may not support querying 'camera' permission
       }
       if (mounted) setPermissionState('prompt');
     });
@@ -214,7 +231,6 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
     };
   }, []);
 
-  // Stop when step becomes inactive or on unmount
   useEffect(() => {
     if (!active) {
       stopCamera();
@@ -224,15 +240,14 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
     };
   }, [active, stopCamera]);
 
-  /* ---------- Start camera directly inside the tap gesture ---------- */
   const startCamera = useCallback(
-    async (facingOverride?: 'environment' | 'user') => {
-      const targetFacing = facingOverride ?? facingMode;
+    async (frontOverride?: boolean) => {
+      const targetFront = frontOverride ?? useFront;
+      userStoppedRef.current = false;
       stopCamera();
       const runId = runIdRef.current;
 
       setCameraError(null);
-      setPendingRead(null);
 
       if (typeof window !== 'undefined' && !window.isSecureContext) {
         setCameraStatus('error');
@@ -241,6 +256,7 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
         );
         return;
       }
+
       if (!navigator.mediaDevices?.getUserMedia) {
         setCameraStatus('error');
         setPermissionState('unsupported');
@@ -256,30 +272,31 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
       try {
         try {
           stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
             video: {
-              facingMode: { ideal: targetFacing },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
+              facingMode: { ideal: targetFront ? 'user' : 'environment' },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
             },
+            audio: false,
           });
-        } catch (firstErr) {
+        } catch (primaryErr) {
           if (
-            firstErr instanceof Error &&
-            (firstErr.name === 'NotAllowedError' ||
-              firstErr.name === 'SecurityError')
+            primaryErr instanceof Error &&
+            (primaryErr.name === 'NotAllowedError' ||
+              primaryErr.name === 'SecurityError')
           ) {
-            throw firstErr;
+            throw primaryErr;
           }
           stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
             video: true,
+            audio: false,
           });
         }
       } catch (err) {
         if (
           err instanceof Error &&
-          (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')
+          (err.name === 'NotAllowedError' ||
+            err.name === 'PermissionDeniedError')
         ) {
           setPermissionState('denied');
         }
@@ -296,7 +313,6 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
       streamRef.current = stream;
       setPermissionState('granted');
 
-      // Continuous autofocus is critical for thin 1D bars on bottles
       const track = stream.getVideoTracks()[0];
       try {
         const caps = (track.getCapabilities?.() ?? {}) as {
@@ -308,7 +324,7 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
           });
         }
       } catch {
-        // Not all devices support focus constraints
+        // Ignore unsupported focus constraints
       }
 
       const video = videoRef.current;
@@ -316,11 +332,16 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
         stopCamera();
         return;
       }
-      video.srcObject = stream;
-      video.setAttribute('playsinline', 'true');
+
+      // Set inline playback properties explicitly before attaching srcObject (crucial on Android Chrome)
       video.muted = true;
+      video.playsInline = true;
+      video.setAttribute('playsinline', 'true');
+      video.srcObject = stream;
+
       try {
         await video.play();
+        await waitForVideoReady(video);
       } catch (err) {
         if (runId !== runIdRef.current) return;
         stopCamera();
@@ -331,166 +352,204 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
 
       if (runId !== runIdRef.current) return;
 
-      // Pick decode engines: native detector first, ZXing fallback
-      const native = await createNativeDetector(mode);
-      let zxing: ZxingDecodeFn | null = null;
-      try {
-        zxing = await createZxingDecoder(mode);
-      } catch {
-        zxing = null;
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        setStreamRes(`${video.videoWidth}×${video.videoHeight}`);
       }
+
+      let detectors: {
+        native: BarcodeDetectorInstance | null;
+        wasm: BarcodeDetectorInstance;
+        label: string;
+      };
+      try {
+        detectors = await createDetectors(mode);
+      } catch (err) {
+        if (runId !== runIdRef.current) return;
+        stopCamera();
+        setCameraStatus('error');
+        setCameraError(formatExactError(err));
+        return;
+      }
+
       if (runId !== runIdRef.current) return;
 
-      setEngine(
-        [native ? 'Native' : null, zxing ? 'ZXing' : null]
-          .filter(Boolean)
-          .join(' + ') || 'none',
-      );
+      let activeNative = detectors.native;
+      setEngine(detectors.label);
       setCameraStatus('live');
 
-      let lastCandidate: { code: string; at: number } | null = null;
+      let inFlight = false;
       let tickCount = 0;
 
-      const tick = async () => {
-        if (runId !== runIdRef.current) return;
+      intervalRef.current = setInterval(() => {
+        if (inFlight || runId !== runIdRef.current) return;
         const v = videoRef.current;
         const canvas = canvasRef.current;
-        let decoded: string | null = null;
+        if (!v || !canvas || v.readyState < 2 || v.videoWidth === 0) return;
 
-        if (v && canvas && v.readyState >= 2 && v.videoWidth > 0) {
-          const useNative = Boolean(native) && (tickCount % 2 === 0 || !zxing);
-          const rotateForVerticalBarcode =
-            mode === 'barcode' && tickCount % 4 === 3;
-          try {
-            // Alternate native BarcodeDetector and ZXing (plus 90°-rotated frames for vertical bottle labels)
-            if (useNative && native) {
-              const results = await native.detect(v);
-              decoded = results.find((r) => r.rawValue)?.rawValue ?? null;
+        inFlight = true;
+        const rotateForVerticalBarcode =
+          mode === 'barcode' && tickCount % 3 === 2;
+        tickCount += 1;
+
+        const runDetect = async () => {
+          const drew = drawFrameToCanvas(
+            v,
+            canvas,
+            v.videoWidth,
+            v.videoHeight,
+            MAX_LIVE_CANVAS_SIDE,
+            rotateForVerticalBarcode,
+          );
+          if (!drew) return [];
+
+          // 1. Try native hardware BarcodeDetector on the canvas if active
+          if (activeNative && !rotateForVerticalBarcode) {
+            try {
+              const nativeRes = await activeNative.detect(canvas);
+              if (nativeRes && nativeRes.length > 0) {
+                return nativeRes;
+              }
+            } catch {
+              // Permanently disable broken native detector on this device and fall back to WASM
+              activeNative = null;
+              setEngine('WASM');
             }
-            if (!decoded && zxing) {
-              drawToCanvas(
-                v,
-                canvas,
-                v.videoWidth,
-                v.videoHeight,
-                rotateForVerticalBarcode,
-              );
-              decoded = zxing(canvas);
-            }
-          } catch {
-            decoded = null;
-          }
-          tickCount += 1;
-        }
-
-        if (runId !== runIdRef.current) return;
-
-        if (decoded) {
-          const text = decoded.trim();
-          if (mode === 'qr') {
-            stopCamera();
-            setCameraStatus('idle');
-            onDecodeRef.current(text);
-            return;
           }
 
-          if (isValidGs1Barcode(text)) {
-            const now = Date.now();
-            if (
-              lastCandidate &&
-              lastCandidate.code === text &&
-              now - lastCandidate.at <= BARCODE_CONFIRM_WINDOW_MS
-            ) {
-              stopCamera();
-              setCameraStatus('idle');
-              setPendingRead(null);
-              onDecodeRef.current(text);
+          // 2. Always fall back to self-hosted ZXing-C++ WASM when native returns empty/throws
+          return detectors.wasm.detect(canvas);
+        };
+
+        runDetect()
+          .then((results) => {
+            if (runId !== runIdRef.current || !results || results.length === 0) {
               return;
             }
-            lastCandidate = { code: text, at: now };
-            setPendingRead(text);
-          }
-        }
 
-        loopTimerRef.current = setTimeout(() => {
-          void tick();
-        }, SCAN_INTERVAL_MS);
-      };
+            for (const item of results) {
+              const raw = item.rawValue?.trim();
+              if (!raw) continue;
 
-      void tick();
+              if (mode === 'barcode' && !isValidGs1Barcode(raw)) {
+                continue;
+              }
+
+              stopCamera();
+              setCameraStatus('idle');
+              onDecodeRef.current(raw);
+              return;
+            }
+          })
+          .catch(() => {
+            // Ignore single-frame failures
+          })
+          .finally(() => {
+            inFlight = false;
+          });
+      }, DETECT_INTERVAL_MS);
     },
-    [facingMode, mode, stopCamera],
+    [mode, stopCamera, useFront],
   );
 
-  const handleFlip = useCallback(() => {
-    const next = facingMode === 'environment' ? 'user' : 'environment';
-    setFacingMode(next);
-    if (cameraStatus === 'live' || cameraStatus === 'starting') {
-      void startCamera(next);
+  // Auto-start when active and permission is already granted (unless user tapped Stop)
+  useEffect(() => {
+    if (
+      !active ||
+      userStoppedRef.current ||
+      permissionState !== 'granted' ||
+      cameraStatus !== 'idle'
+    ) {
+      return;
     }
-  }, [cameraStatus, facingMode, startCamera]);
+    const timer = setTimeout(() => {
+      void startCamera();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [active, cameraStatus, permissionState, startCamera]);
+
+  const handleFlipLens = useCallback(() => {
+    const nextFront = !useFront;
+    setUseFront(nextFront);
+    if (cameraStatus === 'live' || cameraStatus === 'starting') {
+      void startCamera(nextFront);
+    }
+  }, [cameraStatus, startCamera, useFront]);
 
   const handleStop = useCallback(() => {
+    userStoppedRef.current = true;
     stopCamera();
     setCameraStatus('idle');
-    setPendingRead(null);
   }, [stopCamera]);
 
-  /* ---------- Still-photo decode (native → ZXing → ZXing rotated 90°) ---------- */
-  const handleScanImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleScanImageFile = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
     setIsScanningFile(true);
     setCameraError(null);
-    const url = URL.createObjectURL(file);
+    const objectUrl = URL.createObjectURL(file);
 
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const i = new Image();
-        i.onload = () => resolve(i);
-        i.onerror = () => reject(new Error('Could not load image file.'));
-        i.src = url;
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('Could not load selected photo.'));
+        image.src = objectUrl;
       });
 
-      const canvas = document.createElement('canvas');
-      let decoded: string | null = null;
+      const detectors = await createDetectors(mode);
+      setEngine(detectors.label);
 
-      const native = await createNativeDetector(mode);
-      if (native) {
-        drawToCanvas(img, canvas, img.naturalWidth, img.naturalHeight);
-        const results = await native.detect(canvas).catch(() => []);
-        decoded = results.find((r) => r.rawValue)?.rawValue ?? null;
-      }
-
-      if (!decoded) {
-        const zxing = await createZxingDecoder(mode);
-        drawToCanvas(img, canvas, img.naturalWidth, img.naturalHeight);
-        decoded = zxing(canvas);
-        if (!decoded) {
-          drawToCanvas(img, canvas, img.naturalWidth, img.naturalHeight, true);
-          decoded = zxing(canvas);
+      const offscreen = document.createElement('canvas');
+      const detectOnCanvas = async (rotate: boolean) => {
+        drawFrameToCanvas(
+          img,
+          offscreen,
+          img.naturalWidth,
+          img.naturalHeight,
+          MAX_PHOTO_CANVAS_SIDE,
+          rotate,
+        );
+        if (detectors.native) {
+          const nRes = await detectors.native.detect(offscreen).catch(() => []);
+          if (nRes.length > 0) return nRes;
         }
+        return detectors.wasm.detect(offscreen);
+      };
+
+      let results = await detectOnCanvas(false);
+      if (results.length === 0 && mode === 'barcode') {
+        results = await detectOnCanvas(true);
       }
 
-      if (!decoded) {
+      const match = results.find((r) => {
+        const val = r.rawValue?.trim();
+        if (!val) return false;
+        return mode === 'qr' ? true : isValidGs1Barcode(val);
+      });
+
+      if (!match) {
+        const firstRaw = results.find((r) => r.rawValue)?.rawValue?.trim();
+        if (firstRaw && mode === 'barcode') {
+          throw new Error(
+            `Read "${firstRaw}" but GS1 check digit failed. Keep barcode flat and sharp.`,
+          );
+        }
         throw new Error(
           mode === 'barcode'
-            ? 'No EAN-13/UPC-A barcode found. Fill the frame with the barcode, keep it sharp and avoid glare.'
-            : 'No QR code found. Make sure the whole QR square is visible and sharp.',
+            ? 'No EAN-13/UPC-A barcode found in photo. Fill frame and avoid glare.'
+            : 'No QR code found in photo. Ensure the entire QR square is sharp.',
         );
       }
 
-      const text = decoded.trim();
-      if (mode === 'barcode' && !isValidGs1Barcode(text)) {
-        throw new Error(`Read "${text}" but its check digit is invalid. Retake the photo.`);
-      }
-      onDecodeRef.current(text);
+      onDecodeRef.current(match.rawValue.trim());
     } catch (err) {
       setCameraError(formatExactError(err));
     } finally {
-      URL.revokeObjectURL(url);
+      URL.revokeObjectURL(objectUrl);
       setIsScanningFile(false);
     }
   };
@@ -499,19 +558,22 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
     <div className="space-y-2.5">
       <canvas ref={canvasRef} className="hidden" />
 
-      <div className="relative overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+      <div className="relative h-[240px] overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+        {/* Never use display:none on Android Chrome <video>; keep surface mounted with opacity toggle */}
         <video
           ref={videoRef}
-          muted
           playsInline
+          muted
           autoPlay
-          className={`block h-[240px] w-full object-cover ${
-            cameraStatus === 'live' ? '' : 'invisible'
+          className={`h-full w-full object-cover transition-opacity ${
+            cameraStatus === 'live'
+              ? 'opacity-100'
+              : 'pointer-events-none opacity-0'
           }`}
         />
 
         {cameraStatus === 'idle' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-5 text-center">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-zinc-950 px-5 text-center">
             <button
               type="button"
               onClick={() => void startCamera()}
@@ -519,36 +581,38 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
             >
               <Camera className="h-4 w-4" />
-              Tap to Start Camera
+              Start / Allow Camera
             </button>
             <p className="max-w-[260px] text-[11px] leading-relaxed text-zinc-400">
               {mode === 'barcode'
-                ? 'Hold the bottle 10–15 cm away with the barcode flat and horizontal. Avoid glare.'
-                : 'Point at the QR on the kiosk screen. Full frame is scanned.'}
+                ? 'Hold bottle 10–15 cm away with barcode clear and glare-free.'
+                : 'Point at the rotating QR on the bin kiosk screen.'}
             </p>
           </div>
         )}
 
         {cameraStatus === 'starting' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-zinc-300">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-zinc-950/95 text-xs text-zinc-300">
             <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
-            <span>Opening camera...</span>
+            <span>Starting camera...</span>
           </div>
         )}
 
         {cameraStatus === 'error' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 px-5 text-center">
-            <p className="text-xs font-semibold text-zinc-100">Camera could not start</p>
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-zinc-950/95 px-5 text-center">
+            <p className="text-xs font-semibold text-zinc-100">
+              Camera blocked or unavailable
+            </p>
             <p className="max-w-xs break-words font-mono text-[11px] leading-relaxed text-rose-400">
               {cameraError}
             </p>
             <button
               type="button"
               onClick={() => void startCamera()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-800"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-zinc-100 hover:bg-zinc-800"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Retry Camera
+              Start / Allow Camera
             </button>
           </div>
         )}
@@ -562,17 +626,17 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
                 }`}
               />
             </div>
+
             <div className="pointer-events-none absolute left-2.5 top-2.5 rounded-md border border-zinc-800 bg-zinc-950/85 px-2 py-1 font-mono text-[10px] text-emerald-300">
               {mode === 'barcode'
-                ? pendingRead
-                  ? `Read ${pendingRead} — hold steady`
-                  : 'Looking for barcode...'
-                : 'Looking for QR...'}
+                ? 'Scanning full frame (EAN-13 / UPC-A)'
+                : 'Scanning full frame (QR)'}
             </div>
           </>
         )}
       </div>
 
+      {/* Diagnostics Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/90 bg-zinc-950 px-2.5 py-1.5 font-mono text-[10px] text-zinc-400">
         <span>
           https:{' '}
@@ -581,7 +645,7 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
           </strong>
         </span>
         <span>
-          camera:{' '}
+          perm:{' '}
           <strong
             className={
               permissionState === 'granted'
@@ -594,7 +658,10 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
             {permissionState}
           </strong>
         </span>
-        <span>decoder: {engine}</span>
+        <span>
+          engine: <strong className="text-zinc-200">{engine}</strong>
+          {cameraStatus === 'live' && streamRes ? ` (${streamRes})` : ''}
+        </span>
       </div>
 
       {cameraError && cameraStatus !== 'error' && (
@@ -603,6 +670,7 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
         </div>
       )}
 
+      {/* Always-available Still-Photo Scan & Lens Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-900">
           {isScanningFile ? (
@@ -629,12 +697,13 @@ export function CameraScanner({ mode, active, onDecode }: CameraScannerProps) {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={handleFlip}
+            onClick={handleFlipLens}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-white"
           >
             <SwitchCamera className="h-3.5 w-3.5" />
-            {facingMode === 'environment' ? 'Use Front' : 'Use Rear'}
+            {useFront ? 'Use Rear' : 'Use Front'}
           </button>
+
           {cameraStatus === 'live' && (
             <button
               type="button"

@@ -231,6 +231,17 @@ export function getSkuByBarcode(barcode: string): BottleSKU | undefined {
   // Accept any genuine GS1 check-digit-verified retail bottle barcode scanned in the wild;
   // Gemma 4 Vision still audits that the physical item is an empty/crushed PET bottle in a bin.
   if (isValidGs1Barcode(cleaned)) {
+    if (cleaned.startsWith('6154000002')) {
+      return {
+        barcode: cleaned,
+        brand: 'Bigi 60cl PET',
+        volumeMl: 600,
+        material: 'PET_PLASTIC',
+        points: 20,
+        weightGrams: 25,
+      };
+    }
+
     return {
       barcode: cleaned,
       brand: 'Verified Retail PET Bottle',
