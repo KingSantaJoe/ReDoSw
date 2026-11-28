@@ -8,7 +8,10 @@ import {
   getRewardById,
 } from './catalog';
 import type {
+  BinActivityEvent,
   BottleSKU,
+  DropoffSession,
+  DropoffSessionSummary,
   DropoffRecord,
   HotspotBin,
   RedemptionRecord,
@@ -28,6 +31,10 @@ export interface UserState {
 interface DatabaseSchema {
   users: Record<string, UserState>;
   usedQrKeys: string[];
+  usedPhotoHashes: string[];
+  usedPhotoHashesByUser: Record<string, string[]>;
+  dropoffSessions: Record<string, DropoffSession>;
+  binEvents: Record<string, BinActivityEvent>;
   bins: HotspotBin[];
 }
 
@@ -59,6 +66,10 @@ function createInitialDb(): DatabaseSchema {
       [DEFAULT_USER_ID]: createInitialUser(DEFAULT_USER_ID),
     },
     usedQrKeys: [],
+    usedPhotoHashes: [],
+    usedPhotoHashesByUser: {},
+    dropoffSessions: {},
+    binEvents: {},
     bins: cloneSeedBins(),
   };
 }
@@ -91,9 +102,30 @@ function readDb(): DatabaseSchema {
     const db: DatabaseSchema = {
       users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
       usedQrKeys: Array.isArray(parsed.usedQrKeys) ? parsed.usedQrKeys : [],
+      usedPhotoHashes: Array.isArray(parsed.usedPhotoHashes)
+        ? parsed.usedPhotoHashes
+        : [],
+      usedPhotoHashesByUser:
+        parsed.usedPhotoHashesByUser &&
+        typeof parsed.usedPhotoHashesByUser === 'object'
+          ? parsed.usedPhotoHashesByUser
+          : {},
+      dropoffSessions:
+        parsed.dropoffSessions && typeof parsed.dropoffSessions === 'object'
+          ? parsed.dropoffSessions
+          : {},
+      binEvents:
+        parsed.binEvents && typeof parsed.binEvents === 'object'
+          ? parsed.binEvents
+          : {},
       bins: hasBins ? (parsed.bins as HotspotBin[]) : cloneSeedBins(),
     };
-    let dirty = !hasBins;
+    let dirty =
+      !hasBins ||
+      !Array.isArray(parsed.usedPhotoHashes) ||
+      !parsed.usedPhotoHashesByUser ||
+      !parsed.dropoffSessions ||
+      !parsed.binEvents;
     if (!db.users[DEFAULT_USER_ID]) {
       db.users[DEFAULT_USER_ID] = createInitialUser(DEFAULT_USER_ID);
       dirty = true;
@@ -173,17 +205,372 @@ export function isQrReplayed(binId: string, qrToken: string): boolean {
   return db.usedQrKeys.includes(buildQrReplayKey(binId, qrToken));
 }
 
+function isPhotoHashUsed(
+  db: DatabaseSchema,
+  hash: string,
+  userId?: string,
+): boolean {
+  return (
+    db.usedPhotoHashes.includes(hash) ||
+    (userId ? db.usedPhotoHashesByUser[userId]?.includes(hash) === true : false)
+  );
+}
+
+function savePhotoHash(db: DatabaseSchema, hash: string, userId: string): void {
+  if (!db.usedPhotoHashes.includes(hash)) {
+    db.usedPhotoHashes.push(hash);
+  }
+  const userHashes = db.usedPhotoHashesByUser[userId] ?? [];
+  if (!userHashes.includes(hash)) {
+    userHashes.push(hash);
+  }
+  db.usedPhotoHashesByUser[userId] = userHashes;
+}
+
+export function hasUsedPhotoHash(hash: string, userId?: string): boolean {
+  return isPhotoHashUsed(readDb(), hash, userId);
+}
+
+export function markPhotoHashUsed(hash: string, userId = DEFAULT_USER_ID): void {
+  const normalizedHash = hash.trim();
+  if (!normalizedHash) return;
+
+  const db = readDb();
+  savePhotoHash(db, normalizedHash, userId);
+  writeDb(db);
+}
+
+export class PhotoHashAlreadyUsedError extends Error {
+  constructor() {
+    super('Photo hash has already been used.');
+    this.name = 'PhotoHashAlreadyUsedError';
+  }
+}
+
+export type StartDropoffSessionResult =
+  | { ok: true; session: DropoffSession; snapshot: UserSnapshot }
+  | {
+      ok: false;
+      errorCode:
+        | 'QR_REPLAYED'
+        | 'COOLDOWN_ACTIVE'
+        | 'DAILY_CAP_REACHED'
+        | 'SESSION_ACTIVE';
+      snapshot: UserSnapshot;
+    };
+
+export function startDropoffSession(params: {
+  userId: string;
+  binId: string;
+  qrToken: string;
+}): StartDropoffSessionResult {
+  const db = readDb();
+  const user = ensureUser(db, params.userId);
+  const nowMs = Date.now();
+  let expiredSessionUpdated = false;
+
+  for (const session of Object.values(db.dropoffSessions)) {
+    if (
+      session.userId === user.userId &&
+      session.status === 'active' &&
+      (nowMs >= session.expiresAt || nowMs >= session.hardExpiresAt)
+    ) {
+      session.status = 'expired';
+      expiredSessionUpdated = true;
+    }
+  }
+
+  const snapshot = (): UserSnapshot => ({
+    user,
+    dailyCountUsed: countTodayDropoffs(user.dropoffs, nowMs),
+    dailyCap: ANTI_FRAUD_RULES.DAILY_BOTTLE_CAP,
+    cooldownSecondsRemaining: getCooldownRemainingSeconds(
+      user.lastDropoffAt,
+      nowMs,
+    ),
+  });
+  const fail = (
+    errorCode: Extract<StartDropoffSessionResult, { ok: false }>['errorCode'],
+  ): StartDropoffSessionResult => {
+    if (expiredSessionUpdated) {
+      writeDb(db);
+    }
+    return { ok: false, errorCode, snapshot: snapshot() };
+  };
+
+  if (
+    Object.values(db.dropoffSessions).some(
+      (session) => session.userId === user.userId && session.status === 'active',
+    )
+  ) {
+    return fail('SESSION_ACTIVE');
+  }
+
+  const qrKey = buildQrReplayKey(params.binId, params.qrToken);
+  if (db.usedQrKeys.includes(qrKey)) {
+    return fail('QR_REPLAYED');
+  }
+
+  const currentSnapshot = snapshot();
+  if (currentSnapshot.cooldownSecondsRemaining > 0) {
+    return fail('COOLDOWN_ACTIVE');
+  }
+  if (currentSnapshot.dailyCountUsed >= currentSnapshot.dailyCap) {
+    return fail('DAILY_CAP_REACHED');
+  }
+
+  let sessionId = '';
+  do {
+    sessionId = crypto.randomBytes(32).toString('base64url');
+  } while (db.dropoffSessions[sessionId]);
+
+  const session: DropoffSession = {
+    sessionId,
+    userId: user.userId,
+    binId: params.binId,
+    createdAt: nowMs,
+    expiresAt:
+      nowMs + ANTI_FRAUD_RULES.SESSION_IDLE_TTL_SECONDS * 1000,
+    hardExpiresAt:
+      nowMs + ANTI_FRAUD_RULES.SESSION_MAX_LIFETIME_SECONDS * 1000,
+    bottlesAccepted: 0,
+    maxBottles: Math.min(
+      ANTI_FRAUD_RULES.SESSION_MAX_BOTTLES,
+      currentSnapshot.dailyCap - currentSnapshot.dailyCountUsed,
+    ),
+    pointsEarned: 0,
+    gramsEarned: 0,
+    status: 'active',
+  };
+
+  db.usedQrKeys.push(qrKey);
+  db.dropoffSessions[sessionId] = session;
+  user.lastDropoffAt = nowMs;
+  writeDb(db);
+
+  return {
+    ok: true,
+    session,
+    snapshot: {
+      user,
+      dailyCountUsed: currentSnapshot.dailyCountUsed,
+      dailyCap: currentSnapshot.dailyCap,
+      cooldownSecondsRemaining: ANTI_FRAUD_RULES.COOLDOWN_SECONDS,
+    },
+  };
+}
+
+export function getDropoffSession(sessionId: string): DropoffSession | undefined {
+  const db = readDb();
+  const session = db.dropoffSessions[sessionId];
+  if (
+    session?.status === 'active' &&
+    (Date.now() >= session.expiresAt || Date.now() >= session.hardExpiresAt)
+  ) {
+    session.status = 'expired';
+    writeDb(db);
+  }
+  return session;
+}
+
+export type RecordSessionDropoffResult =
+  | {
+      ok: true;
+      session: DropoffSession;
+      snapshot: UserSnapshot;
+    }
+  | {
+      ok: false;
+      errorCode:
+        | 'DUPLICATE_PHOTO'
+        | 'DAILY_CAP_REACHED'
+        | 'SESSION_EXPIRED'
+        | 'SESSION_LIMIT_REACHED';
+      snapshot: UserSnapshot;
+    };
+
+export function recordSessionDropoff(params: {
+  sessionId: string;
+  sku: BottleSKU;
+  photoHash: string;
+  visionAudit: VisionCheckResult;
+}): RecordSessionDropoffResult {
+  const db = readDb();
+  const session = db.dropoffSessions[params.sessionId];
+  const nowMs = Date.now();
+  if (!session) {
+    const user = ensureUser(db, DEFAULT_USER_ID);
+    return {
+      ok: false,
+      errorCode: 'SESSION_EXPIRED',
+      snapshot: {
+        user,
+        dailyCountUsed: countTodayDropoffs(user.dropoffs, nowMs),
+        dailyCap: ANTI_FRAUD_RULES.DAILY_BOTTLE_CAP,
+        cooldownSecondsRemaining: getCooldownRemainingSeconds(
+          user.lastDropoffAt,
+          nowMs,
+        ),
+      },
+    };
+  }
+
+  const user = ensureUser(db, session.userId);
+  const snapshotFor = (): UserSnapshot => ({
+    user,
+    dailyCountUsed: countTodayDropoffs(user.dropoffs, nowMs),
+    dailyCap: ANTI_FRAUD_RULES.DAILY_BOTTLE_CAP,
+    cooldownSecondsRemaining: getCooldownRemainingSeconds(
+      user.lastDropoffAt,
+      nowMs,
+    ),
+  });
+
+  if (
+    session.status !== 'active' ||
+    nowMs >= session.expiresAt ||
+    nowMs >= session.hardExpiresAt
+  ) {
+    if (session?.status === 'active') {
+      session.status = 'expired';
+      writeDb(db);
+    }
+    return {
+      ok: false,
+      errorCode: 'SESSION_EXPIRED',
+      snapshot: snapshotFor(),
+    };
+  }
+
+  if (isPhotoHashUsed(db, params.photoHash, user.userId)) {
+    return {
+      ok: false,
+      errorCode: 'DUPLICATE_PHOTO',
+      snapshot: snapshotFor(),
+    };
+  }
+
+  const dailyCountUsed = countTodayDropoffs(user.dropoffs, nowMs);
+  if (dailyCountUsed >= ANTI_FRAUD_RULES.DAILY_BOTTLE_CAP) {
+    return {
+      ok: false,
+      errorCode: 'DAILY_CAP_REACHED',
+      snapshot: snapshotFor(),
+    };
+  }
+  if (session.bottlesAccepted >= session.maxBottles) {
+    return {
+      ok: false,
+      errorCode: 'SESSION_LIMIT_REACHED',
+      snapshot: snapshotFor(),
+    };
+  }
+
+  const bin = db.bins.find((item) => item.id === session.binId);
+  if (!bin) {
+    throw new Error(`Session references unknown bin: ${session.binId}`);
+  }
+
+  const record: DropoffRecord = {
+    id: `DRP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+    userId: user.userId,
+    binId: bin.id,
+    binName: bin.name,
+    barcode: params.sku.barcode,
+    brand: params.sku.brand,
+    pointsAwarded: params.sku.points,
+    weightGrams: params.sku.weightGrams,
+    timestamp: new Date(nowMs).toISOString(),
+    sessionId: session.sessionId,
+    visionAudit: params.visionAudit,
+  };
+
+  user.points += params.sku.points;
+  user.totalGramsDiverted += params.sku.weightGrams;
+  user.lastDropoffAt = nowMs;
+  user.dropoffs.unshift(record);
+  session.bottlesAccepted += 1;
+  session.pointsEarned += params.sku.points;
+  session.gramsEarned += params.sku.weightGrams;
+  session.expiresAt = Math.min(
+    nowMs + ANTI_FRAUD_RULES.SESSION_IDLE_TTL_SECONDS * 1000,
+    session.hardExpiresAt,
+  );
+  savePhotoHash(db, params.photoHash, user.userId);
+  db.binEvents[bin.id] = {
+    type: 'accepted',
+    timestamp: new Date(nowMs).toISOString(),
+    points: params.sku.points,
+  };
+  writeDb(db);
+
+  return {
+    ok: true,
+    session,
+    snapshot: snapshotFor(),
+  };
+}
+
+export function endDropoffSession(
+  sessionId: string,
+): DropoffSessionSummary | undefined {
+  const db = readDb();
+  const session = db.dropoffSessions[sessionId];
+  if (!session) {
+    return undefined;
+  }
+  if (session.status === 'active') {
+    const nowMs = Date.now();
+    session.status =
+      nowMs >= session.expiresAt || nowMs >= session.hardExpiresAt
+        ? 'expired'
+        : 'ended';
+    writeDb(db);
+  }
+  return {
+    bottles: session.bottlesAccepted,
+    points: session.pointsEarned,
+    grams: session.gramsEarned,
+  };
+}
+
+export function recordBinEvent(
+  binId: string,
+  type: BinActivityEvent['type'],
+  points: number,
+): void {
+  const db = readDb();
+  if (!db.bins.some((bin) => bin.id === binId)) {
+    throw new Error(`Cannot record kiosk event for unknown bin: ${binId}`);
+  }
+  db.binEvents[binId] = {
+    type,
+    timestamp: new Date().toISOString(),
+    points: type === 'accepted' ? points : 0,
+  };
+  writeDb(db);
+}
+
+export function getBinEvent(binId: string): BinActivityEvent | undefined {
+  return readDb().binEvents[binId];
+}
+
 export function recordDropoff(params: {
   userId: string;
   bin: HotspotBin;
   sku: BottleSKU;
   qrToken: string;
+  photoHash: string;
   visionAudit: VisionCheckResult;
 }): UserSnapshot {
   const db = readDb();
   const user = ensureUser(db, params.userId);
   const nowMs = Date.now();
   const qrKey = buildQrReplayKey(params.bin.id, params.qrToken);
+
+  if (isPhotoHashUsed(db, params.photoHash, user.userId)) {
+    throw new PhotoHashAlreadyUsedError();
+  }
 
   if (!db.usedQrKeys.includes(qrKey)) {
     db.usedQrKeys.push(qrKey);
@@ -206,6 +593,12 @@ export function recordDropoff(params: {
   user.totalGramsDiverted += params.sku.weightGrams;
   user.lastDropoffAt = nowMs;
   user.dropoffs.unshift(record);
+  savePhotoHash(db, params.photoHash, user.userId);
+  db.binEvents[params.bin.id] = {
+    type: 'accepted',
+    timestamp: new Date(nowMs).toISOString(),
+    points: params.sku.points,
+  };
 
   writeDb(db);
 
@@ -247,7 +640,7 @@ function generateVoucherCode(): string {
 export function redeemUserReward(params: {
   userId?: string;
   rewardId: string;
-  phoneNumber: string;
+  phoneNumber?: string;
 }):
   | { ok: true; receipt: RedemptionRecord; wallet: WalletSummary }
   | { ok: false; error: string; statusCode: number } {
@@ -257,8 +650,9 @@ export function redeemUserReward(params: {
     return { ok: false, error: 'Selected reward does not exist.', statusCode: 404 };
   }
 
-  const sanitizedPhone = params.phoneNumber.trim();
-  if (sanitizedPhone.length < 7) {
+  const sanitizedPhone =
+    reward.type === 'DONATION' ? '' : (params.phoneNumber ?? '').trim();
+  if (reward.type !== 'DONATION' && sanitizedPhone.length < 7) {
     return {
       ok: false,
       error: 'Please provide a valid phone number for airtime or data delivery.',
@@ -283,7 +677,7 @@ export function redeemUserReward(params: {
     rewardId: reward.id,
     rewardName: reward.name,
     pointsCost: reward.pointsCost,
-    phoneNumber: sanitizedPhone,
+    ...(sanitizedPhone ? { phoneNumber: sanitizedPhone } : {}),
     voucherCode: generateVoucherCode(),
     timestamp: new Date().toISOString(),
   };
@@ -373,6 +767,10 @@ export function resetDemoState(params?: {
   const user = ensureUser(db, targetUserId);
 
   db.usedQrKeys = [];
+  db.usedPhotoHashes = [];
+  db.usedPhotoHashesByUser = {};
+  db.dropoffSessions = {};
+  db.binEvents = {};
   user.lastDropoffAt = null;
 
   if (params?.fullReset) {

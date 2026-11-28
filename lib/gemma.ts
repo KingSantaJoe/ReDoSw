@@ -155,13 +155,14 @@ export async function verifyDropoffImage(
   for (const model of modelsToTry) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    )}:generateContent`;
 
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
         signal: AbortSignal.timeout(18000),
         body: JSON.stringify({
@@ -183,6 +184,9 @@ export async function verifyDropoffImage(
             temperature: 0.1,
             // Gemma 4 emits internal `thought: true` parts that count toward maxOutputTokens
             maxOutputTokens: 1536,
+            ...(model.startsWith('gemini-')
+              ? { responseMimeType: 'application/json' }
+              : {}),
           },
         }),
       });

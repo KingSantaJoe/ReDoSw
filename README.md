@@ -16,6 +16,16 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
+## Persistence and deployment
+
+The current demo store writes wallets, drop-off sessions, cooldowns, QR replay
+state, photo hashes, and kiosk activity to `data/db.json`. This file-backed
+store is suitable only for a single demo instance with persistent local
+storage. Serverless deployments may lose state between invocations or use
+separate files on different instances, so session limits, replay protection,
+and rewards are not reliable there. Use a shared durable datastore with
+transactional updates before deploying this flow for real rewards.
+
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.

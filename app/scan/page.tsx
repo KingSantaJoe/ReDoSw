@@ -24,12 +24,13 @@ import {
 import { BOTTLE_SKUS, FUOYE_BINS, getSkuByBarcode } from '@/lib/catalog';
 import type {
   BottleSKU,
+  DropoffSessionSummary,
   HotspotBin,
   VerifyDropoffRequest,
   VerifyDropoffResponse,
 } from '@/lib/types';
 
-type ScanStep = 1 | 2 | 3 | 4;
+type ScanStep = 1 | 2 | 3 | 4 | 5;
 
 const COMMON_CAMPUS_SKUS: BottleSKU[] = [
   BOTTLE_SKUS['5449000297280'],
@@ -128,6 +129,7 @@ function ScanFlowContent() {
   const [manualBarcode, setManualBarcode] = useState<string>('');
   const [selectedSku, setSelectedSku] = useState<BottleSKU | null>(null);
   const [stepError, setStepError] = useState<string | null>(null);
+  const [isLookingUpSku, setIsLookingUpSku] = useState(false);
 
   // Step 2: Bin QR + visible decoder telemetry
   const [selectedBinId, setSelectedBinId] = useState<string>(
@@ -158,6 +160,12 @@ function ScanFlowContent() {
   const [verifyResult, setVerifyResult] =
     useState<VerifyDropoffResponse | null>(null);
   const [cooldownLeft, setCooldownLeft] = useState<number>(0);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
+  const [sessionMaxBottles, setSessionMaxBottles] = useState<number>(0);
+  const [isStartingSession, setIsStartingSession] = useState<boolean>(false);
+  const [sessionSummary, setSessionSummary] =
+    useState<DropoffSessionSummary | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -219,19 +227,41 @@ function ScanFlowContent() {
     return () => clearInterval(timer);
   }, [step, cooldownLeft]);
 
-  const lockSkuAndAdvance = useCallback((barcodeInput: string) => {
+  const lockSkuAndAdvance = useCallback(async (barcodeInput: string) => {
+    if (isLookingUpSku) return;
+
     const cleaned = barcodeInput.trim();
-    const sku = getSkuByBarcode(cleaned);
-    if (!sku) {
+    const fallbackSku = getSkuByBarcode(cleaned);
+    if (!fallbackSku) {
       setStepError(
-        `Read "${cleaned || 'empty'}" — not a valid 12/13-digit GS1 bottle barcode.`,
+        `Read "${cleaned || 'empty'}" — not a valid GS1 bottle barcode.`,
       );
       return;
     }
+
     setStepError(null);
-    setSelectedSku(sku);
-    setStep(2);
-  }, []);
+    setIsLookingUpSku(true);
+    try {
+      const response = await fetch(
+        `/api/sku?barcode=${encodeURIComponent(cleaned)}`,
+        { cache: 'no-store' },
+      );
+      if (!response.ok) {
+        throw new Error(`SKU lookup returned HTTP ${response.status}.`);
+      }
+
+      const data = (await response.json()) as { sku?: BottleSKU };
+      if (!data.sku) {
+        throw new Error('SKU lookup did not return a bottle record.');
+      }
+      setSelectedSku(data.sku);
+    } catch {
+      setSelectedSku(fallbackSku);
+    } finally {
+      setIsLookingUpSku(false);
+    }
+    setStep(sessionId ? 3 : 2);
+  }, [isLookingUpSku, sessionId]);
 
   const handleQrDetected = useCallback((rawText: string) => {
     console.info('[ReDoSw QR Decoded]:', rawText);
@@ -281,6 +311,90 @@ function ScanFlowContent() {
     setStep(3);
   };
 
+  const handleStartSession = async () => {
+    if (!lockedQr || sessionId) return;
+    setStepError(null);
+    setIsStartingSession(true);
+    try {
+      const response = await fetch('/api/session/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: DEMO_USER_ID,
+          binId: lockedQr.binId,
+          qrToken: lockedQr.token,
+          demoBypassGps,
+          ...(demoBypassGps
+            ? {}
+            : {
+                userLat: coords?.lat,
+                userLng: coords?.lng,
+              }),
+        }),
+      });
+      const data = (await response.json()) as {
+        success?: boolean;
+        sessionId?: string;
+        expiresAt?: number;
+        maxBottles?: number;
+        cooldownSecondsRemaining?: number;
+        message?: string;
+      };
+      if (!response.ok || !data.success || !data.sessionId) {
+        throw new Error(data.message || `Session start failed (HTTP ${response.status}).`);
+      }
+
+      setSessionId(data.sessionId);
+      setSessionExpiresAt(data.expiresAt ?? null);
+      setSessionMaxBottles(data.maxBottles ?? 0);
+      setCooldownLeft(data.cooldownSecondsRemaining ?? 0);
+    } catch (err) {
+      setStepError(
+        err instanceof Error ? err.message : 'Unable to start bottle session.',
+      );
+    } finally {
+      setIsStartingSession(false);
+    }
+  };
+
+  const handleFinishSession = async () => {
+    if (!sessionId) return;
+    setStepError(null);
+    try {
+      const response = await fetch('/api/session/end', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      });
+      const data = (await response.json()) as {
+        success?: boolean;
+        summary?: DropoffSessionSummary;
+        message?: string;
+      };
+      if (!response.ok || !data.success || !data.summary) {
+        throw new Error(data.message || `Unable to finish session (HTTP ${response.status}).`);
+      }
+      setSessionSummary(data.summary);
+      setSessionId(null);
+      setSessionExpiresAt(null);
+      setSessionMaxBottles(0);
+      setStep(5);
+    } catch (err) {
+      setStepError(
+        err instanceof Error ? err.message : 'Unable to finish bottle session.',
+      );
+    }
+  };
+
+  const handleAddAnotherBottle = () => {
+    setStep(1);
+    setSelectedSku(null);
+    setManualBarcode('');
+    setPhotoPayload(null);
+    setVerifyResult(null);
+    setStepError(null);
+  };
+
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -300,7 +414,7 @@ function ScanFlowContent() {
   };
 
   const handleVerifyDropoff = async () => {
-    if (!selectedSku || !lockedQr || !photoPayload) {
+    if (!selectedSku || (!lockedQr && !sessionId) || !photoPayload) {
       return;
     }
 
@@ -308,16 +422,20 @@ function ScanFlowContent() {
     setIsSubmitting(true);
 
     const requestBody: VerifyDropoffRequest = {
-      userId: DEMO_USER_ID,
       barcode: selectedSku.barcode,
-      binId: lockedQr.binId,
-      qrToken: lockedQr.token,
-      demoBypassGps,
-      ...(demoBypassGps
-        ? {}
+      ...(sessionId
+        ? { sessionId }
         : {
-            userLat: coords?.lat,
-            userLng: coords?.lng,
+            userId: DEMO_USER_ID,
+            binId: lockedQr?.binId,
+            qrToken: lockedQr?.token,
+            demoBypassGps,
+            ...(demoBypassGps
+              ? {}
+              : {
+                  userLat: coords?.lat,
+                  userLng: coords?.lng,
+                }),
           }),
       imageBase64: photoPayload.base64,
       mimeType: photoPayload.mimeType,
@@ -368,6 +486,10 @@ function ScanFlowContent() {
     setVerifyResult(null);
     setCooldownLeft(0);
     setStepError(null);
+    setSessionSummary(null);
+    setSessionId(null);
+    setSessionExpiresAt(null);
+    setSessionMaxBottles(0);
   };
 
   const handleRetryFromFailure = () => {
@@ -383,7 +505,19 @@ function ScanFlowContent() {
       return;
     }
 
-    if (code === 'VISION_REJECTED' || code === 'VISION_ERROR') {
+    if (code === 'SESSION_EXPIRED') {
+      setSessionId(null);
+      setSessionExpiresAt(null);
+      setLockedQr(null);
+      setStep(2);
+      return;
+    }
+
+    if (
+      code === 'VISION_REJECTED' ||
+      code === 'VISION_ERROR' ||
+      code === 'DUPLICATE_PHOTO'
+    ) {
       setPhotoPayload(null);
       setStep(3);
       return;
@@ -518,17 +652,24 @@ function ScanFlowContent() {
                 <p className="truncate font-mono text-xs text-emerald-300">
                   {lockedQr.binId} · #{lockedQr.token.slice(0, 6)}...
                 </p>
+                {sessionId && (
+                  <p className="mt-0.5 text-[10px] text-emerald-400">
+                    Session active · up to {sessionMaxBottles} bottles
+                  </p>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setStep(2);
-                  setStepError(null);
-                }}
-                className="shrink-0 text-xs text-zinc-400 hover:text-white"
-              >
-                Rescan
-              </button>
+              {!sessionId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep(2);
+                    setStepError(null);
+                  }}
+                  className="shrink-0 text-xs text-zinc-400 hover:text-white"
+                >
+                  Rescan
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -547,11 +688,16 @@ function ScanFlowContent() {
           </div>
 
           <CameraScanner
-            key="barcode"
+            key={step}
             mode="barcode"
-            active={step === 1}
+            active={step === 1 && !isLookingUpSku}
             onDecode={lockSkuAndAdvance}
           />
+          {isLookingUpSku && (
+            <p className="text-[11px] text-emerald-300">
+              Looking up bottle details...
+            </p>
+          )}
 
           <div className="space-y-3 border-t border-zinc-800 pt-3">
             <div className="flex gap-2">
@@ -560,15 +706,16 @@ function ScanFlowContent() {
                 inputMode="numeric"
                 value={manualBarcode}
                 onChange={(e) => setManualBarcode(e.target.value)}
-                placeholder="12 or 13-digit barcode..."
+                placeholder="8, 12, or 13-digit barcode..."
                 className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
               />
               <button
                 type="button"
-                onClick={() => lockSkuAndAdvance(manualBarcode)}
+                disabled={isLookingUpSku}
+                onClick={() => void lockSkuAndAdvance(manualBarcode)}
                 className="rounded-lg bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white"
               >
-                Use Code
+                {isLookingUpSku ? 'Looking up...' : 'Use Code'}
               </button>
             </div>
 
@@ -617,7 +764,7 @@ function ScanFlowContent() {
           </div>
 
           <CameraScanner
-            key="qr"
+            key={step}
             mode="qr"
             active={step === 2}
             onDecode={handleQrDetected}
@@ -683,6 +830,36 @@ function ScanFlowContent() {
             <div>2. Held at or inside bin</div>
           </div>
 
+          {sessionId ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5">
+              <p className="text-[11px] leading-relaxed text-emerald-200">
+                Session active. Each bottle still needs its own barcode and
+                live photo; session expires after inactivity or 5 minutes.
+                {sessionExpiresAt &&
+                  ` Idle expiry ${new Date(sessionExpiresAt).toLocaleTimeString()}.`}
+              </p>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => void handleFinishSession()}
+                className="shrink-0 rounded-lg border border-emerald-500/40 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/10"
+              >
+                Finish
+              </button>
+            </div>
+          ) : lockedQr ? (
+            <button
+              type="button"
+              disabled={isStartingSession}
+              onClick={() => void handleStartSession()}
+              className="w-full rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 text-left text-xs text-emerald-200 hover:bg-emerald-500/10 disabled:opacity-60"
+            >
+              {isStartingSession
+                ? 'Starting session...'
+                : 'Optional: Start a multi-bottle session (up to 4 bottles)'}
+            </button>
+          ) : null}
+
           {!photoPayload ? (
             <div className="space-y-2">
               <label className="flex cursor-pointer flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-zinc-700 bg-zinc-950 px-5 py-8 text-center transition hover:border-emerald-500/60">
@@ -708,15 +885,17 @@ function ScanFlowContent() {
                 />
               </label>
 
-              <label className="flex w-full cursor-pointer items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white">
-                <span>Choose existing image</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handlePhotoChange}
-                  className="sr-only"
-                />
-              </label>
+              {demoBypassGps && (
+                <label className="flex w-full cursor-pointer items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 py-2 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white">
+                  <span>Demo Upload</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoChange}
+                    className="sr-only"
+                  />
+                </label>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
@@ -806,22 +985,50 @@ function ScanFlowContent() {
                 />
               )}
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <Link
-                  href="/wallet"
-                  className="flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
-                >
-                  Open Wallet
-                </Link>
-                <button
-                  type="button"
-                  onClick={handleResetAll}
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-xs font-medium text-zinc-200 hover:bg-zinc-900"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Next Bottle
-                </button>
-              </div>
+              {verifyResult.sessionProgress ? (
+                <>
+                  <p className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-300">
+                    Session: {verifyResult.sessionProgress.bottlesAccepted}/
+                    {sessionMaxBottles || verifyResult.sessionProgress.bottlesAccepted}{' '}
+                    bottles · {verifyResult.sessionProgress.pointsEarned} pts ·{' '}
+                    {verifyResult.sessionProgress.gramsEarned}g
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={verifyResult.sessionProgress.bottlesRemaining <= 0}
+                      onClick={handleAddAnotherBottle}
+                      className="flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Add another bottle
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleFinishSession()}
+                      className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-xs font-medium text-zinc-200 hover:bg-zinc-900"
+                    >
+                      Finish session
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <Link
+                    href="/wallet"
+                    className="flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                  >
+                    Open Wallet
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={handleResetAll}
+                    className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-xs font-medium text-zinc-200 hover:bg-zinc-900"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Next Bottle
+                  </button>
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -831,7 +1038,9 @@ function ScanFlowContent() {
                     {verifyResult.errorCode || 'REJECTED'}
                   </span>
                   <h2 className="mt-1.5 text-sm font-semibold text-white">
-                    Drop-off not approved
+                    {verifyResult.errorCode === 'DUPLICATE_PHOTO'
+                      ? 'Duplicate photo blocked'
+                      : 'Drop-off not approved'}
                   </h2>
                 </div>
               </div>
@@ -870,15 +1079,68 @@ function ScanFlowContent() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleResetAll}
+                  onClick={() =>
+                    sessionId ? void handleFinishSession() : handleResetAll()
+                  }
                   className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-xs font-medium text-zinc-300 hover:text-white"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Start Over
+                  {sessionId ? 'Finish Session' : 'Start Over'}
                 </button>
               </div>
             </>
           )}
+        </section>
+      )}
+
+      {step === 5 && sessionSummary && (
+        <section className="space-y-4 rounded-2xl border border-emerald-500/40 bg-zinc-900/60 p-5 text-center">
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500 text-zinc-950">
+            <Check className="h-5 w-5 stroke-[2.5]" />
+          </div>
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-emerald-400">
+              Session complete
+            </p>
+            <h2 className="mt-1 text-lg font-semibold text-white">
+              Drop-off summary
+            </h2>
+          </div>
+          <div className="grid grid-cols-3 gap-2 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
+            <div>
+              <p className="font-mono text-lg font-bold text-white">
+                {sessionSummary.bottles}
+              </p>
+              <p className="text-[10px] text-zinc-500">bottles</p>
+            </div>
+            <div>
+              <p className="font-mono text-lg font-bold text-emerald-300">
+                {sessionSummary.points}
+              </p>
+              <p className="text-[10px] text-zinc-500">points</p>
+            </div>
+            <div>
+              <p className="font-mono text-lg font-bold text-white">
+                {sessionSummary.grams}g
+              </p>
+              <p className="text-[10px] text-zinc-500">recycled</p>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <Link
+              href="/wallet"
+              className="flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+            >
+              Open Wallet
+            </Link>
+            <button
+              type="button"
+              onClick={handleResetAll}
+              className="rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-xs font-medium text-zinc-200 hover:bg-zinc-900"
+            >
+              New drop-off
+            </button>
+          </div>
         </section>
       )}
     </main>

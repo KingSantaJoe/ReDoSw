@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
 
   const rewardId = typeof body.rewardId === 'string' ? body.rewardId.trim() : '';
   const phoneNumber =
-    typeof body.phoneNumber === 'string' ? body.phoneNumber.trim() : '';
+    typeof body.phoneNumber === 'string' ? body.phoneNumber.trim() : undefined;
   const userId =
     typeof body.userId === 'string' && body.userId.trim()
       ? body.userId.trim()
@@ -48,7 +48,9 @@ export async function POST(request: NextRequest) {
 
   const okRes: RedeemRewardResponse = {
     success: true,
-    message: `Redeemed ${result.receipt.rewardName} for ${result.receipt.phoneNumber}.`,
+    message: result.receipt.phoneNumber
+      ? `Redeemed ${result.receipt.rewardName} for ${result.receipt.phoneNumber}.`
+      : `Donation recorded: ${result.receipt.rewardName}. Receipt ${result.receipt.voucherCode}.`,
     receipt: result.receipt,
     wallet: result.wallet,
   };

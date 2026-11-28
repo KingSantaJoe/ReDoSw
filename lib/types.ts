@@ -20,8 +20,8 @@ export interface BottleSKU {
 export interface RewardItem {
   id: string;
   name: string;
-  provider: 'MTN' | 'AIRTEL' | 'GLO';
-  type: 'AIRTIME' | 'DATA';
+  provider: 'MTN' | 'AIRTEL' | 'GLO' | 'COMMUNITY';
+  type: 'AIRTIME' | 'DATA' | 'DONATION';
   pointsCost: number;
   description: string;
 }
@@ -35,10 +35,11 @@ export interface BinTokenPayload {
 }
 
 export interface VerifyDropoffRequest {
-  userId: string;
+  userId?: string;
   barcode: string;
-  binId: string;
-  qrToken: string;
+  binId?: string;
+  qrToken?: string;
+  sessionId?: string;
   userLat?: number;
   userLng?: number;
   demoBypassGps?: boolean;
@@ -61,6 +62,10 @@ export type DropoffErrorCode =
   | 'OUT_OF_GEOFENCE'
   | 'COOLDOWN_ACTIVE'
   | 'DAILY_CAP_REACHED'
+  | 'DUPLICATE_PHOTO'
+  | 'SESSION_ACTIVE'
+  | 'SESSION_EXPIRED'
+  | 'SESSION_LIMIT_REACHED'
   | 'VISION_REJECTED'
   | 'VISION_ERROR';
 
@@ -74,6 +79,38 @@ export interface VerifyDropoffResponse {
   dailyCountUsed?: number;
   dailyCap?: number;
   visionAudit?: VisionCheckResult;
+  sessionProgress?: {
+    bottlesAccepted: number;
+    bottlesRemaining: number;
+    pointsEarned: number;
+    gramsEarned: number;
+  };
+}
+
+export interface DropoffSession {
+  sessionId: string;
+  userId: string;
+  binId: string;
+  createdAt: number;
+  expiresAt: number;
+  hardExpiresAt: number;
+  bottlesAccepted: number;
+  maxBottles: number;
+  pointsEarned: number;
+  gramsEarned: number;
+  status: 'active' | 'ended' | 'expired';
+}
+
+export interface DropoffSessionSummary {
+  bottles: number;
+  points: number;
+  grams: number;
+}
+
+export interface BinActivityEvent {
+  type: 'accepted' | 'rejected';
+  timestamp: string;
+  points: number;
 }
 
 export interface DropoffRecord {
@@ -86,6 +123,7 @@ export interface DropoffRecord {
   pointsAwarded: number;
   weightGrams: number;
   timestamp: string;
+  sessionId?: string;
   visionAudit?: VisionCheckResult;
 }
 
@@ -95,7 +133,7 @@ export interface RedemptionRecord {
   rewardId: string;
   rewardName: string;
   pointsCost: number;
-  phoneNumber: string;
+  phoneNumber?: string;
   voucherCode: string;
   timestamp: string;
 }
@@ -115,7 +153,7 @@ export interface WalletSummary {
 export interface RedeemRewardRequest {
   userId?: string;
   rewardId: string;
-  phoneNumber: string;
+  phoneNumber?: string;
 }
 
 export interface RedeemRewardResponse {

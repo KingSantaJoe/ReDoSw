@@ -28,6 +28,9 @@ function providerBadge(provider: RewardItem['provider']) {
   if (provider === 'AIRTEL') {
     return 'border-rose-500/30 bg-rose-500/10 text-rose-300';
   }
+  if (provider === 'COMMUNITY') {
+    return 'border-sky-500/30 bg-sky-500/10 text-sky-300';
+  }
   return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
 }
 
@@ -100,12 +103,16 @@ export default function WalletPage() {
     e.preventDefault();
     if (!selectedReward) return;
 
+    const isDonation = selectedReward.type === 'DONATION';
     const normalizedPhone = phoneNumber.replace(/\s+/g, '');
-    if (!/^(?:\+?234|0)[789][01]\d{8}$/.test(normalizedPhone)) {
+    if (
+      !isDonation &&
+      !/^(?:\+?234|0)[789][01]\d{8}$/.test(normalizedPhone)
+    ) {
       setRedeemError(
         'Enter a valid 11-digit Nigerian mobile number (e.g. 08031234567).',
       );
-      return;
+        return;
     }
 
     setRedeemError(null);
@@ -118,7 +125,7 @@ export default function WalletPage() {
         body: JSON.stringify({
           userId: DEMO_USER_ID,
           rewardId: selectedReward.id,
-          phoneNumber: normalizedPhone,
+          ...(!isDonation ? { phoneNumber: normalizedPhone } : {}),
         }),
       });
 
@@ -236,10 +243,10 @@ export default function WalletPage() {
         </div>
       </section>
 
-      {/* Airtime & Data List */}
+      {/* Reward List */}
       <section className="mb-6 space-y-2.5">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-          Redeem Airtime &amp; Data
+          Redeem Airtime, Data &amp; Donate
         </h2>
 
         <div className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/40">
@@ -258,7 +265,7 @@ export default function WalletPage() {
                         reward.provider,
                       )}`}
                     >
-                      {reward.provider}
+                      {reward.type === 'DONATION' ? 'DONATE' : reward.provider}
                     </span>
                     <h3 className="truncate text-sm font-medium text-white">
                       {reward.name}
@@ -284,7 +291,7 @@ export default function WalletPage() {
                       : 'cursor-not-allowed border border-zinc-800 bg-zinc-950 text-zinc-600'
                   }`}
                 >
-                  Redeem
+                  {reward.type === 'DONATION' ? 'Donate' : 'Redeem'}
                 </button>
               </div>
             );
@@ -315,7 +322,7 @@ export default function WalletPage() {
                 : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            Vouchers ({redemptions.length})
+            Receipts ({redemptions.length})
           </button>
         </div>
 
@@ -353,7 +360,7 @@ export default function WalletPage() {
           )
         ) : redemptions.length === 0 ? (
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/20 px-4 py-6 text-center text-xs text-zinc-500">
-            No redeemed vouchers yet.
+            No reward redemptions yet.
           </div>
         ) : (
           <div className="space-y-2">
@@ -368,7 +375,9 @@ export default function WalletPage() {
                       {item.rewardName}
                     </p>
                     <p className="font-mono text-[11px] text-zinc-500">
-                      {item.phoneNumber} · {formatTimestamp(item.timestamp)}
+                      {item.phoneNumber
+                        ? `${item.phoneNumber} · ${formatTimestamp(item.timestamp)}`
+                        : `Donation · ${formatTimestamp(item.timestamp)}`}
                     </p>
                   </div>
                   <span className="font-mono text-xs tabular-nums text-zinc-400">
@@ -448,14 +457,16 @@ export default function WalletPage() {
         )}
       </footer>
 
-      {/* Phone Number Modal */}
+      {/* Reward Confirmation Modal */}
       {selectedReward && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-4 sm:items-center">
           <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl">
             <div className="mb-4 flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-white">
-                  {selectedReward.name}
+                  {selectedReward.type === 'DONATION'
+                    ? 'Confirm donation'
+                    : selectedReward.name}
                 </h3>
                 <p className="font-mono text-xs text-zinc-400">
                   {selectedReward.pointsCost} pts
@@ -471,27 +482,36 @@ export default function WalletPage() {
             </div>
 
             <form onSubmit={handleConfirmRedeem} className="space-y-3.5">
-              <div>
-                <label
-                  htmlFor="redeem-phone"
-                  className="mb-1 block text-xs text-zinc-300"
-                >
-                  Phone number
-                </label>
-                <div className="relative">
-                  <Phone className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
-                  <input
-                    id="redeem-phone"
-                    type="tel"
-                    inputMode="tel"
-                    required
-                    value={phoneNumber}
-                    onChange={(e) => setPhoneNumber(e.target.value)}
-                    placeholder="08031234567"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2 pl-9 pr-3 font-mono text-sm text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
-                  />
+              {selectedReward.type !== 'DONATION' && (
+                <div>
+                  <label
+                    htmlFor="redeem-phone"
+                    className="mb-1 block text-xs text-zinc-300"
+                  >
+                    Phone number
+                  </label>
+                  <div className="relative">
+                    <Phone className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
+                    <input
+                      id="redeem-phone"
+                      type="tel"
+                      inputMode="tel"
+                      required
+                      value={phoneNumber}
+                      onChange={(e) => setPhoneNumber(e.target.value)}
+                      placeholder="08031234567"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2 pl-9 pr-3 font-mono text-sm text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {selectedReward.type === 'DONATION' && (
+                <p className="text-xs leading-relaxed text-zinc-300">
+                  Your points will be deducted and a donation receipt will be
+                  added to your wallet. No phone number is needed.
+                </p>
+              )}
 
               {redeemError && (
                 <p className="text-xs text-rose-400">{redeemError}</p>
@@ -508,7 +528,9 @@ export default function WalletPage() {
                     Processing...
                   </>
                 ) : (
-                  `Confirm (${selectedReward.pointsCost} pts)`
+                  selectedReward.type === 'DONATION'
+                    ? `Donate (${selectedReward.pointsCost} pts)`
+                    : `Confirm (${selectedReward.pointsCost} pts)`
                 )}
               </button>
             </form>
@@ -522,7 +544,7 @@ export default function WalletPage() {
           <div className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
               <span className="text-xs font-medium text-emerald-400">
-                Voucher ready
+                {receiptModal.phoneNumber ? 'Voucher ready' : 'Donation recorded'}
               </span>
               <button
                 type="button"
@@ -536,9 +558,11 @@ export default function WalletPage() {
             <h3 className="text-base font-semibold text-white">
               {receiptModal.rewardName}
             </h3>
-            <p className="font-mono text-xs text-zinc-400">
-              {receiptModal.phoneNumber}
-            </p>
+            {receiptModal.phoneNumber && (
+              <p className="font-mono text-xs text-zinc-400">
+                {receiptModal.phoneNumber}
+              </p>
+            )}
 
             <div className="my-4 rounded-xl border border-zinc-800 bg-zinc-950 p-4 text-center">
               <p className="font-mono text-xl font-bold tracking-wider text-emerald-300">

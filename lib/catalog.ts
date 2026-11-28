@@ -149,6 +149,9 @@ export const ANTI_FRAUD_RULES = {
   QR_WINDOW_SECONDS: 15,
   COOLDOWN_SECONDS: 120,
   DAILY_BOTTLE_CAP: 10,
+  SESSION_MAX_BOTTLES: 4,
+  SESSION_IDLE_TTL_SECONDS: 120,
+  SESSION_MAX_LIFETIME_SECONDS: 300,
   MIN_VISION_CONFIDENCE: 0.65,
 } as const;
 
@@ -184,6 +187,22 @@ export const REWARD_CATALOG: RewardItem[] = [
     type: 'DATA',
     pointsCost: 200,
     description: 'Instant MTN 500MB campus study data bundle',
+  },
+  {
+    id: 'campus-cleanup-fund',
+    name: 'Campus Cleanup Fund',
+    provider: 'COMMUNITY',
+    type: 'DONATION',
+    pointsCost: 50,
+    description: 'Donate points toward FUOYE campus cleanup projects',
+  },
+  {
+    id: 'campus-cleanup-kit',
+    name: 'Community Cleanup Kit',
+    provider: 'COMMUNITY',
+    type: 'DONATION',
+    pointsCost: 100,
+    description: 'Support shared cleanup supplies for campus volunteers',
   },
 ];
 
@@ -231,17 +250,6 @@ export function getSkuByBarcode(barcode: string): BottleSKU | undefined {
   // Accept any genuine GS1 check-digit-verified retail bottle barcode scanned in the wild;
   // Gemma 4 Vision still audits that the physical item is an empty/crushed PET bottle in a bin.
   if (isValidGs1Barcode(cleaned)) {
-    if (cleaned.startsWith('6154000002')) {
-      return {
-        barcode: cleaned,
-        brand: 'Bigi 60cl PET',
-        volumeMl: 600,
-        material: 'PET_PLASTIC',
-        points: 20,
-        weightGrams: 25,
-      };
-    }
-
     return {
       barcode: cleaned,
       brand: 'Verified Retail PET Bottle',

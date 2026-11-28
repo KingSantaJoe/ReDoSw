@@ -19,7 +19,16 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { ANTI_FRAUD_RULES, FUOYE_BINS } from '@/lib/catalog';
-import type { BinTokenPayload, HotspotBin } from '@/lib/types';
+import type {
+  BinActivityEvent,
+  BinTokenPayload,
+  HotspotBin,
+} from '@/lib/types';
+
+interface BinEventState {
+  binId: string;
+  event: BinActivityEvent;
+}
 
 function BinDisplayContent() {
   const searchParams = useSearchParams();
@@ -37,6 +46,7 @@ function BinDisplayContent() {
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [copiedToken, setCopiedToken] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [binEvent, setBinEvent] = useState<BinEventState | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -68,6 +78,57 @@ function BinDisplayContent() {
     () => bins.find((bin) => bin.id === selectedBinId) ?? bins[0],
     [bins, selectedBinId],
   );
+
+  useEffect(() => {
+    let active = true;
+    const pollStatus = async () => {
+      try {
+        const response = await fetch(
+          `/api/bin/status?binId=${encodeURIComponent(selectedBinId)}`,
+          { cache: 'no-store' },
+        );
+        if (!response.ok) return;
+        const data = (await response.json()) as {
+          event?: BinActivityEvent | null;
+        };
+        const event = data.event;
+        if (!active || !event) return;
+        const timestampMs = Date.parse(event.timestamp);
+        if (
+          Number.isNaN(timestampMs) ||
+          Date.now() - timestampMs >= 8000
+        ) {
+          setBinEvent(null);
+          return;
+        }
+        setBinEvent((current) =>
+          current?.binId === selectedBinId &&
+          current.event.timestamp === event.timestamp
+            ? current
+            : { binId: selectedBinId, event },
+        );
+      } catch {
+        // Keep the latest kiosk status while polling retries.
+      }
+    };
+
+    void pollStatus();
+    const interval = setInterval(() => void pollStatus(), 2000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [selectedBinId]);
+
+  useEffect(() => {
+    if (!binEvent) return;
+    const remainingMs = Math.max(
+      0,
+      8000 - (Date.now() - Date.parse(binEvent.event.timestamp)),
+    );
+    const timeout = setTimeout(() => setBinEvent(null), remainingMs);
+    return () => clearTimeout(timeout);
+  }, [binEvent]);
 
   const fetchLiveToken = useCallback(async (binId: string) => {
     try {
@@ -294,6 +355,21 @@ function BinDisplayContent() {
             </div>
           )}
 
+          {binEvent?.binId === selectedBinId && (
+            <div
+              aria-live="polite"
+              className={`mt-4 rounded-lg border px-3 py-2 text-center text-sm font-semibold ${
+                binEvent.event.type === 'accepted'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+              }`}
+            >
+              {binEvent.event.type === 'accepted'
+                ? `Bottle accepted +${binEvent.event.points} pts`
+                : 'Rejected'}
+            </div>
+          )}
+
           <div className="mt-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2">
@@ -329,8 +405,8 @@ function BinDisplayContent() {
       </main>
 
       <footer className="border-t border-zinc-800 py-3.5 text-center text-xs text-zinc-500">
-        Single-use 15-second TOTP session • Each QR scan is valid for one bottle
-        drop-off
+        15-second TOTP • QR is consumed when a session starts; up to 4 bottles
+        per session
       </footer>
     </div>
   );
